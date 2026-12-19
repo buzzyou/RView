@@ -24,14 +24,14 @@
 }
 
 .trap-wave {
-  color: #b91c1c;
+  color: #c2410c;
   font-weight: 600;
   text-decoration-line: underline;
   text-decoration-style: wavy;
-  text-decoration-color: #dc2626;
+  text-decoration-color: #f59e0b;
   text-underline-offset: 4px;
   text-decoration-thickness: 2px;
-  background-color: rgba(254, 226, 226, 0.55);
+  background-color: rgba(254, 243, 199, 0.75);
   border-radius: 3px;
   padding: 0 2px;
 }

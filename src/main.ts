@@ -393,25 +393,31 @@ function getBackEncouragement(
   hitCount: number,
   totalCount: number,
   trapCount: number
-): { tone: string; text: string } | null {
+): { title: string; tone: string; titleTone: string; text: string } | null {
   if (!hasTranscript && hitCount === 0) return null;
 
   const seed = `${card.id}-${state.logs.length}-${hitCount}`;
   if (hitCount === totalCount && trapCount === 0) {
     return {
-      tone: 'bg-emerald-50 border-emerald-200 text-emerald-800',
+      title: '太棒了，全对通关！',
+      tone: 'bg-emerald-50 border-2 border-emerald-300 text-emerald-900 shadow-xs',
+      titleTone: 'text-emerald-700',
       text: pickEncouragement(PERFECT_SCORE_ENCOURAGEMENTS, seed),
     };
   }
   if (hitCount === 0) {
     return {
-      tone: 'bg-amber-50/90 border-amber-200 text-amber-900',
+      title: '敢开口试背，已经迈出最难的一步！',
+      tone: 'bg-amber-50 border-2 border-amber-300 text-amber-950 shadow-xs',
+      titleTone: 'text-amber-700',
       text: pickEncouragement(ZERO_SCORE_ENCOURAGEMENTS, seed),
     };
   }
   return {
-    tone: 'bg-indigo-50/80 border-indigo-200 text-indigo-800',
-    text: `已经背对 ${hitCount}/${totalCount} 个采分点，${pickEncouragement(PARTIAL_SCORE_ENCOURAGEMENTS, seed)}`,
+    title: `真不错，已经背对 ${hitCount}/${totalCount} 个要点！`,
+    tone: 'bg-amber-50 border-2 border-amber-300 text-amber-950 shadow-xs',
+    titleTone: 'text-amber-700',
+    text: pickEncouragement(PARTIAL_SCORE_ENCOURAGEMENTS, seed),
   };
 }
 
@@ -518,9 +524,7 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
   const scorePillStyle =
     scorePct === 100
       ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
-      : trapCount > 0
-      ? 'text-rose-700 bg-rose-50 border-rose-200'
-      : 'text-amber-700 bg-amber-50 border-amber-200';
+      : 'text-amber-800 bg-amber-50 border-amber-200';
 
   const scorePillLabel =
     hitCount === 0 && trapCount === 0
@@ -585,36 +589,36 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
 
       if (pt.status === 'TRAP') {
         return `
-          <div class="rounded-2xl border-2 border-rose-500 bg-rose-50 p-3.5 space-y-2.5">
+          <div class="rounded-2xl border-2 border-orange-300 bg-orange-50/80 p-3.5 space-y-2.5">
             <div class="flex items-start justify-between gap-2.5">
               <div class="space-y-1 flex-1 min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-rose-600 text-white">雷区词</span>
-                  <span class="text-[11px] text-rose-700 font-medium">采分点 ${idx + 1}</span>
+                  <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-orange-500 text-white">易混辨析</span>
+                  <span class="text-[11px] text-orange-800 font-medium">采分点 ${idx + 1}</span>
                   ${
                     pt.triggered_trap
-                      ? `<span class="text-[11px] text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded">误说：${escapeHtml(
+                      ? `<span class="text-[11px] text-orange-800 bg-orange-100 px-1.5 py-0.5 rounded">刚才说了：${escapeHtml(
                           pt.triggered_trap.word
                         )}</span>`
                       : ''
                   }
                 </div>
-                <p class="text-[15px] sm:text-base font-semibold text-rose-950 leading-relaxed">${escapeHtml(
+                <p class="text-[15px] sm:text-base font-semibold text-slate-900 leading-relaxed">${escapeHtml(
                   pt.text
                 )}</p>
               </div>
               <button
                 type="button"
                 data-toggle-point="${escapeHtml(pt.point_id)}"
-                class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-rose-300 bg-white text-rose-700 hover:bg-rose-100 font-medium transition cursor-pointer"
+                class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-orange-300 bg-white text-orange-700 hover:bg-orange-100 font-medium transition cursor-pointer"
               >
                 背对了
               </button>
             </div>
             ${
               pt.triggered_trap
-                ? `<div class="rounded-xl bg-rose-100/80 border border-rose-200 px-3 py-2 text-xs text-rose-900 leading-relaxed">
-                     <span class="font-bold">辨析：</span>${escapeHtml(pt.triggered_trap.warning)}
+                ? `<div class="rounded-xl bg-amber-50 border border-orange-200 px-3 py-2 text-xs text-slate-700 leading-relaxed">
+                     <span class="font-bold text-orange-800">小提醒：</span>${escapeHtml(pt.triggered_trap.warning)}
                    </div>`
                 : ''
             }
@@ -622,32 +626,38 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
         `;
       }
 
-      // MISSED (with transcript)
-      const missingHint = pt.missing_anchor_groups
+      // MISSED (with transcript) — 淡黄色温和提示，不写“漏背/漏词”，保留关键词提示
+      const keywordChips = pt.missing_anchor_groups
         .map((g) => g[0])
         .filter(Boolean)
-        .join('、');
+        .map(
+          (kw) =>
+            `<span class="inline-block px-1.5 py-0.5 rounded bg-amber-100/90 text-amber-900 font-semibold">${escapeHtml(
+              kw
+            )}</span>`
+        )
+        .join(' ');
 
       return `
-        <div class="rounded-2xl border border-rose-200 bg-rose-50/40 p-3.5 flex items-start justify-between gap-2.5">
-          <div class="space-y-1 flex-1 min-w-0">
+        <div class="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 flex items-start justify-between gap-2.5">
+          <div class="space-y-1.5 flex-1 min-w-0">
             <div class="flex items-center gap-2">
-              <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-rose-100 text-rose-700">漏背</span>
-              <span class="text-[11px] text-rose-600/80 font-medium">采分点 ${idx + 1}</span>
+              <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-amber-200/80 text-amber-900">再记一下</span>
+              <span class="text-[11px] text-amber-700/80 font-medium">采分点 ${idx + 1}</span>
             </div>
-            <p class="text-[15px] sm:text-base font-medium text-rose-800 leading-relaxed">${escapeHtml(pt.text)}</p>
+            <p class="text-[15px] sm:text-base font-medium text-slate-800 leading-relaxed">${escapeHtml(pt.text)}</p>
             ${
-              missingHint
-                ? `<p class="text-[11px] text-slate-500">漏词：<span class="font-semibold text-rose-600">${escapeHtml(
-                    missingHint
-                  )}</span></p>`
+              keywordChips
+                ? `<div class="flex items-center gap-1.5 flex-wrap text-[11px] text-amber-800 pt-0.5">
+                     <span>关键词提示：</span>${keywordChips}
+                   </div>`
                 : ''
             }
           </div>
           <button
             type="button"
             data-toggle-point="${escapeHtml(pt.point_id)}"
-            class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 font-medium transition cursor-pointer"
+            class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-amber-800 hover:bg-amber-100 font-medium transition cursor-pointer"
           >
             背对了
           </button>
@@ -693,8 +703,13 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
       <div class="flex-1 overflow-y-auto px-4 sm:px-6 py-3.5 space-y-2.5">
         ${
           encouragement
-            ? `<div class="rounded-2xl border px-3.5 py-2.5 text-xs sm:text-sm font-medium leading-relaxed ${encouragement.tone}">
-                 ${escapeHtml(encouragement.text)}
+            ? `<div class="rounded-2xl px-4 py-3.5 space-y-1 ${encouragement.tone}">
+                 <div class="text-sm sm:text-base font-extrabold ${encouragement.titleTone}">${escapeHtml(
+                   encouragement.title
+                 )}</div>
+                 <p class="text-xs sm:text-sm font-medium leading-relaxed opacity-90">${escapeHtml(
+                   encouragement.text
+                 )}</p>
                </div>`
             : ''
         }

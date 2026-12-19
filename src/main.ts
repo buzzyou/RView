@@ -360,15 +360,76 @@ function renderCardTags(tags?: string[]): string {
   `;
 }
 
+const ZERO_SCORE_ENCOURAGEMENTS = [
+  '敢开口试背就已经很棒了！陌生题本来就要先“认个脸”，看看下面的关键词，下一遍一定能拿下。',
+  '没关系，万事开头难！这一遍就当热身，先记住其中 1 个最短的关键词你就已经赢了。',
+  '卡壳说明正好挖出了提分点！先回忆再看答案，记忆效果比干看书强两倍，继续加油。',
+  '愿意动脑去想就是在长记忆啦！别气馁，扫一眼采分点，趁热再试一遍肯定不一样。',
+];
+
+const PARTIAL_SCORE_ENCOURAGEMENTS = [
+  '已经抓住了关键采分点，离全对只差临门一脚！',
+  '思路很对！把漏掉的那一小块补上，这题就稳稳拿下了。',
+  '进步看得见！已经记住了核心内容，再瞄一眼漏词就完美了。',
+];
+
+const PERFECT_SCORE_ENCOURAGEMENTS = [
+  '太稳了！全部采分点精准命中，这题已经牢牢刻进脑子里了！',
+  '满分通关！表达清晰又准确，继续保持这个节奏！',
+  '漂亮！关键得分点一个没漏，给自己点个赞！',
+];
+
+function pickEncouragement(list: string[], seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return list[hash % list.length];
+}
+
+function getBackEncouragement(
+  card: Card,
+  hasTranscript: boolean,
+  hitCount: number,
+  totalCount: number,
+  trapCount: number
+): { tone: string; text: string } | null {
+  if (!hasTranscript && hitCount === 0) return null;
+
+  const seed = `${card.id}-${state.logs.length}-${hitCount}`;
+  if (hitCount === totalCount && trapCount === 0) {
+    return {
+      tone: 'bg-emerald-50 border-emerald-200 text-emerald-800',
+      text: pickEncouragement(PERFECT_SCORE_ENCOURAGEMENTS, seed),
+    };
+  }
+  if (hitCount === 0) {
+    return {
+      tone: 'bg-amber-50/90 border-amber-200 text-amber-900',
+      text: pickEncouragement(ZERO_SCORE_ENCOURAGEMENTS, seed),
+    };
+  }
+  return {
+    tone: 'bg-indigo-50/80 border-indigo-200 text-indigo-800',
+    text: `已经背对 ${hitCount}/${totalCount} 个采分点，${pickEncouragement(PARTIAL_SCORE_ENCOURAGEMENTS, seed)}`,
+  };
+}
+
 function renderFront(card: Card, listLength: number): string {
   const subjectBadgeColor = getSubjectBadgeStyle(card.subject);
   const isDeferred = state.deferredOrder.includes(card.id);
+  const hasDeferred = state.deferredOrder.length > 0;
 
   return `
     <section id="front-card" class="flashcard-shell relative bg-white rounded-3xl shadow-md shadow-slate-200/70 border border-slate-200/80 flex flex-col justify-between overflow-hidden will-change-transform">
       <!-- 上滑跳过视觉浮层 -->
       <div id="swipe-defer-hint" class="pointer-events-none opacity-0 absolute left-1/2 -translate-x-1/2 bottom-28 z-10 px-3.5 py-1.5 rounded-full bg-amber-500 text-white text-xs font-semibold shadow-md transition-opacity whitespace-nowrap">
         ↑ 松手留到最后
+      </div>
+
+      <!-- 下滑找回视觉浮层 -->
+      <div id="swipe-restore-hint" class="pointer-events-none opacity-0 absolute left-1/2 -translate-x-1/2 top-14 z-10 px-3.5 py-1.5 rounded-full bg-indigo-600 text-white text-xs font-semibold shadow-md transition-opacity whitespace-nowrap">
+        ${hasDeferred ? '↓ 松手找回刚跳过的题' : '↓ 松手回到上一题'}
       </div>
 
       <!-- 卡片顶栏：极简一行 -->
@@ -402,9 +463,18 @@ function renderFront(card: Card, listLength: number): string {
         </h2>
         <div class="flex items-center justify-between gap-2 flex-wrap">
           ${renderCardTags(card.tags)}
-          <button id="btn-defer-card" type="button" class="text-[11px] text-slate-400 hover:text-amber-600 px-2 py-0.5 rounded-md hover:bg-amber-50 transition cursor-pointer">
-            上滑或点此留到最后 ↑
-          </button>
+          <div class="flex items-center gap-1.5">
+            ${
+              hasDeferred
+                ? `<button id="btn-restore-deferred" type="button" class="text-[11px] text-indigo-500 hover:text-indigo-700 px-2 py-0.5 rounded-md hover:bg-indigo-50 transition cursor-pointer">
+                     ↓ 找回跳过(${state.deferredOrder.length})
+                   </button>`
+                : ''
+            }
+            <button id="btn-defer-card" type="button" class="text-[11px] text-slate-400 hover:text-amber-600 px-2 py-0.5 rounded-md hover:bg-amber-50 transition cursor-pointer">
+              上滑留后 ↑
+            </button>
+          </div>
         </div>
       </div>
 
@@ -451,6 +521,13 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
       : trapCount > 0
       ? 'text-rose-700 bg-rose-50 border-rose-200'
       : 'text-amber-700 bg-amber-50 border-amber-200';
+
+  const scorePillLabel =
+    hitCount === 0 && trapCount === 0
+      ? `先认个脸 (${hitCount}/${totalCount})`
+      : `${scorePct}% (${hitCount}/${totalCount})`;
+
+  const encouragement = getBackEncouragement(card, hasTranscript, hitCount, totalCount, trapCount);
 
   const pointsHtml = evaluation.point_results
     .map((pt, idx) => {
@@ -588,7 +665,7 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
           ${
             hasTranscript || hitCount > 0
               ? `<span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] font-semibold ${scorePillStyle}">
-                   ${scorePct}% (${hitCount}/${totalCount})
+                   ${scorePillLabel}
                  </span>`
               : `<span class="shrink-0 text-[11px] text-slate-400">标准答案对照</span>`
           }
@@ -614,6 +691,13 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
 
       <!-- 采分点对照区（内部可滚动，保证按钮始终触手可及） -->
       <div class="flex-1 overflow-y-auto px-4 sm:px-6 py-3.5 space-y-2.5">
+        ${
+          encouragement
+            ? `<div class="rounded-2xl border px-3.5 py-2.5 text-xs sm:text-sm font-medium leading-relaxed ${encouragement.tone}">
+                 ${escapeHtml(encouragement.text)}
+               </div>`
+            : ''
+        }
         ${pointsHtml}
       </div>
 
@@ -624,7 +708,7 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
           type="button"
           class="px-4 py-3 rounded-2xl font-semibold text-sm border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 transition cursor-pointer shrink-0"
         >
-          翻回正面
+          ${hitCount === totalCount && trapCount === 0 ? '翻回正面' : '趁热再背一遍'}
         </button>
         <button
           id="btn-save-next"
@@ -1255,15 +1339,48 @@ function deferCurrentCard(): void {
   showToast(`已跳过，留到最后一起背（待攻克 ${state.deferredOrder.length} 题）`);
 }
 
+function restoreLastDeferredCard(): void {
+  const listBefore = getFilteredCards();
+  if (listBefore.length === 0) return;
+
+  // 优先找回当前筛选范围内最近一次上滑跳过的题
+  const visibleIds = new Set(listBefore.map((c) => c.id));
+  let restoredId: string | null = null;
+  for (let i = state.deferredOrder.length - 1; i >= 0; i--) {
+    if (visibleIds.has(state.deferredOrder[i])) {
+      restoredId = state.deferredOrder[i];
+      state.deferredOrder.splice(i, 1);
+      break;
+    }
+  }
+
+  if (restoredId) {
+    const listAfter = getFilteredCards();
+    const targetIdx = listAfter.findIndex((c) => c.id === restoredId);
+    if (targetIdx !== -1) {
+      state.currentIndex = targetIdx;
+    }
+    resetCardInput();
+    showToast('已找回刚才跳过的题');
+    return;
+  }
+
+  // 若本轮尚未跳过任何题，下滑平滑回到上一题
+  state.currentIndex = (state.currentIndex - 1 + listBefore.length) % listBefore.length;
+  resetCardInput();
+  showToast('已回到上一题');
+}
+
 function bindSwipeToDefer(): void {
   const cardEl = document.getElementById('front-card');
   if (!cardEl) return;
 
-  const hintEl = document.getElementById('swipe-defer-hint');
+  const deferHintEl = document.getElementById('swipe-defer-hint');
+  const restoreHintEl = document.getElementById('swipe-restore-hint');
   let startX = 0;
   let startY = 0;
   let isTracking = false;
-  let isVerticalUp = false;
+  let isVertical = false;
   let deltaY = 0;
 
   cardEl.addEventListener(
@@ -1279,7 +1396,7 @@ function bindSwipeToDefer(): void {
       startY = e.touches[0].clientY;
       deltaY = 0;
       isTracking = true;
-      isVerticalUp = false;
+      isVertical = false;
       cardEl.style.transition = 'none';
     },
     { passive: true }
@@ -1292,10 +1409,10 @@ function bindSwipeToDefer(): void {
       const dx = e.touches[0].clientX - startX;
       const dy = e.touches[0].clientY - startY;
 
-      if (!isVerticalUp) {
-        if (dy < -12 && Math.abs(dy) > Math.abs(dx) * 1.2) {
-          isVerticalUp = true;
-        } else if (Math.abs(dx) > 12 || dy > 12) {
+      if (!isVertical) {
+        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+          isVertical = true;
+        } else if (Math.abs(dx) > 12) {
           isTracking = false;
           return;
         } else {
@@ -1303,16 +1420,18 @@ function bindSwipeToDefer(): void {
         }
       }
 
-      if (dy < 0) {
-        e.preventDefault();
-        deltaY = Math.max(dy, -140);
-        const progress = Math.abs(deltaY) / 140;
-        const scale = (1 - progress * 0.03).toFixed(3);
-        cardEl.style.transform = `translateY(${deltaY}px) scale(${scale})`;
-        cardEl.style.opacity = String(Math.max(0.65, 1 - progress * 0.35));
-        if (hintEl) {
-          hintEl.style.opacity = Math.abs(deltaY) > 38 ? '1' : '0';
-        }
+      e.preventDefault();
+      deltaY = Math.max(-140, Math.min(140, dy));
+      const progress = Math.abs(deltaY) / 140;
+      const scale = (1 - progress * 0.03).toFixed(3);
+      cardEl.style.transform = `translateY(${deltaY}px) scale(${scale})`;
+      cardEl.style.opacity = String(Math.max(0.68, 1 - progress * 0.32));
+
+      if (deferHintEl) {
+        deferHintEl.style.opacity = deltaY < -38 ? '1' : '0';
+      }
+      if (restoreHintEl) {
+        restoreHintEl.style.opacity = deltaY > 38 ? '1' : '0';
       }
     },
     { passive: false }
@@ -1321,16 +1440,19 @@ function bindSwipeToDefer(): void {
   const finishSwipe = () => {
     if (!isTracking) return;
     isTracking = false;
-    if (isVerticalUp && deltaY <= -58) {
+    if (isVertical && deltaY <= -58) {
       deferCurrentCard();
+      return;
+    }
+    if (isVertical && deltaY >= 58) {
+      restoreLastDeferredCard();
       return;
     }
     cardEl.style.transition = 'transform 180ms ease, opacity 180ms ease';
     cardEl.style.transform = '';
     cardEl.style.opacity = '';
-    if (hintEl) {
-      hintEl.style.opacity = '0';
-    }
+    if (deferHintEl) deferHintEl.style.opacity = '0';
+    if (restoreHintEl) restoreHintEl.style.opacity = '0';
   };
 
   cardEl.addEventListener('touchend', finishSwipe, { passive: true });
@@ -1379,10 +1501,13 @@ function bindEvents(): void {
     showToast(ok ? '已复制今日背诵战报，可直接粘贴分享' : '复制失败，请手动截图分享');
   });
 
-  // 右滑跳过手势 + 按钮
+  // 上滑跳过 + 下滑找回手势与按钮
   bindSwipeToDefer();
   document.getElementById('btn-defer-card')?.addEventListener('click', () => {
     deferCurrentCard();
+  });
+  document.getElementById('btn-restore-deferred')?.addEventListener('click', () => {
+    restoreLastDeferredCard();
   });
   // 学科筛选切换
   document.querySelectorAll<HTMLButtonElement>('[data-filter]').forEach((btn) => {

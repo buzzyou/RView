@@ -50,7 +50,7 @@ interface AppState {
   showDeckModal: boolean;
   showSettingsModal: boolean;
   showReportModal: boolean;
-  toast: string | null;
+  toast: { text: string; actionLabel?: string; onAction?: () => void } | null;
 }
 
 const SETTINGS_KEY = 'rview_engine_options_v1';
@@ -194,8 +194,16 @@ function startStudyTimer(): void {
 
 let toastTimer: number | null = null;
 
-function showToast(msg: string): void {
-  state.toast = msg;
+function showToast(
+  msg: string,
+  action?: { label: string; onClick: () => void },
+  durationMs = 2400
+): void {
+  state.toast = {
+    text: msg,
+    actionLabel: action?.label,
+    onAction: action?.onClick,
+  };
   render();
   if (toastTimer !== null) {
     window.clearTimeout(toastTimer);
@@ -203,7 +211,7 @@ function showToast(msg: string): void {
   toastTimer = window.setTimeout(() => {
     state.toast = null;
     render();
-  }, 2400);
+  }, durationMs);
 }
 
 function escapeHtml(text: string): string {
@@ -442,11 +450,6 @@ function renderFront(card: Card, listLength: number): string {
         ↑ 松手留到最后
       </div>
 
-      <!-- 下滑找回视觉浮层 -->
-      <div id="swipe-restore-hint" class="pointer-events-none opacity-0 absolute left-1/2 -translate-x-1/2 top-14 z-10 px-3.5 py-1.5 rounded-full bg-indigo-600 text-white text-xs font-semibold shadow-md transition-opacity whitespace-nowrap">
-        ${hasDeferred ? '↓ 松手找回刚跳过的题' : '↓ 松手回到上一题'}
-      </div>
-
       <!-- 卡片顶栏：极简一行 -->
       <div class="px-4 sm:px-6 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
         <div class="flex items-center gap-1.5 min-w-0">
@@ -481,8 +484,8 @@ function renderFront(card: Card, listLength: number): string {
           <div class="flex items-center gap-1.5">
             ${
               hasDeferred
-                ? `<button id="btn-restore-deferred" type="button" class="text-[11px] text-indigo-500 hover:text-indigo-700 px-2 py-0.5 rounded-md hover:bg-indigo-50 transition cursor-pointer">
-                     ↓ 找回跳过(${state.deferredOrder.length})
+                ? `<button id="btn-restore-deferred" type="button" class="text-xs font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-1 rounded-full transition cursor-pointer">
+                     ↺ 找回跳过 (${state.deferredOrder.length})
                    </button>`
                 : ''
             }
@@ -1329,8 +1332,15 @@ function render(): void {
 
     ${
       state.toast
-        ? `<div class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium shadow-lg whitespace-nowrap">
-             ${escapeHtml(state.toast)}
+        ? `<div class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-2xl bg-slate-900/95 text-white text-xs font-medium shadow-lg flex items-center gap-3 whitespace-nowrap">
+             <span>${escapeHtml(state.toast.text)}</span>
+             ${
+               state.toast.actionLabel
+                 ? `<button id="btn-toast-action" type="button" class="px-2.5 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-bold hover:bg-amber-300 transition cursor-pointer">${escapeHtml(
+                     state.toast.actionLabel
+                   )}</button>`
+                 : ''
+             }
            </div>`
         : ''
     }
@@ -1414,7 +1424,18 @@ function deferCurrentCard(): void {
   }
   resetCardInput();
   state.enterAnim = 'anim-card-from-stack';
-  showToast(`已跳过，留到最后一起背（待攻克 ${state.deferredOrder.length} 题）`);
+  showToast(
+    `已留到最后（待攻克 ${state.deferredOrder.length} 题）`,
+    {
+      label: '撤回',
+      onClick: () => {
+        animateCardFlyOut(document.getElementById('front-card'), 'down', () =>
+          restoreLastDeferredCard()
+        );
+      },
+    },
+    4000
+  );
 }
 
 function restoreLastDeferredCard(): void {
@@ -1456,11 +1477,10 @@ function bindSwipeToDefer(): void {
   if (!cardEl) return;
 
   const deferHintEl = document.getElementById('swipe-defer-hint');
-  const restoreHintEl = document.getElementById('swipe-restore-hint');
   let startX = 0;
   let startY = 0;
   let isTracking = false;
-  let isVertical = false;
+  let isVerticalUp = false;
   let deltaY = 0;
 
   cardEl.addEventListener(
@@ -1476,7 +1496,7 @@ function bindSwipeToDefer(): void {
       startY = e.touches[0].clientY;
       deltaY = 0;
       isTracking = true;
-      isVertical = false;
+      isVerticalUp = false;
       cardEl.style.transition = 'none';
     },
     { passive: true }
@@ -1489,10 +1509,11 @@ function bindSwipeToDefer(): void {
       const dx = e.touches[0].clientX - startX;
       const dy = e.touches[0].clientY - startY;
 
-      if (!isVertical) {
-        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 1.2) {
-          isVertical = true;
-        } else if (Math.abs(dx) > 12) {
+      // 仅响应向上滑动，不拦截向下滑动，彻底避免与手机浏览器下拉刷新冲突
+      if (!isVerticalUp) {
+        if (dy < -12 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+          isVerticalUp = true;
+        } else if (Math.abs(dx) > 12 || dy > 10) {
           isTracking = false;
           return;
         } else {
@@ -1500,20 +1521,19 @@ function bindSwipeToDefer(): void {
         }
       }
 
-      e.preventDefault();
-      deltaY = Math.max(-160, Math.min(160, dy));
-      const progress = Math.abs(deltaY) / 160;
-      const scale = (1 - progress * 0.035).toFixed(3);
-      const tiltX = (-(deltaY / 160) * 6).toFixed(2);
-      const rotZ = ((deltaY / 160) * 1.6).toFixed(2);
-      cardEl.style.transform = `translateY(${deltaY}px) rotateX(${tiltX}deg) rotate(${rotZ}deg) scale(${scale})`;
-      cardEl.style.opacity = String(Math.max(0.72, 1 - progress * 0.28));
+      if (dy < 0) {
+        e.preventDefault();
+        deltaY = Math.max(-160, dy);
+        const progress = Math.abs(deltaY) / 160;
+        const scale = (1 - progress * 0.035).toFixed(3);
+        const tiltX = (-(deltaY / 160) * 6).toFixed(2);
+        const rotZ = ((deltaY / 160) * 1.6).toFixed(2);
+        cardEl.style.transform = `translateY(${deltaY}px) rotateX(${tiltX}deg) rotate(${rotZ}deg) scale(${scale})`;
+        cardEl.style.opacity = String(Math.max(0.72, 1 - progress * 0.28));
 
-      if (deferHintEl) {
-        deferHintEl.style.opacity = deltaY < -38 ? '1' : '0';
-      }
-      if (restoreHintEl) {
-        restoreHintEl.style.opacity = deltaY > 38 ? '1' : '0';
+        if (deferHintEl) {
+          deferHintEl.style.opacity = deltaY < -38 ? '1' : '0';
+        }
       }
     },
     { passive: false }
@@ -1522,19 +1542,14 @@ function bindSwipeToDefer(): void {
   const finishSwipe = () => {
     if (!isTracking) return;
     isTracking = false;
-    if (isVertical && deltaY <= -58) {
+    if (isVerticalUp && deltaY <= -58) {
       animateCardFlyOut(cardEl, 'up', () => deferCurrentCard());
-      return;
-    }
-    if (isVertical && deltaY >= 58) {
-      animateCardFlyOut(cardEl, 'down', () => restoreLastDeferredCard());
       return;
     }
     cardEl.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease';
     cardEl.style.transform = '';
     cardEl.style.opacity = '';
     if (deferHintEl) deferHintEl.style.opacity = '0';
-    if (restoreHintEl) restoreHintEl.style.opacity = '0';
   };
 
   cardEl.addEventListener('touchend', finishSwipe, { passive: true });
@@ -1542,6 +1557,17 @@ function bindSwipeToDefer(): void {
 }
 
 function bindEvents(): void {
+  // Toast 内嵌快捷操作（如「撤回」）
+  document.getElementById('btn-toast-action')?.addEventListener('click', () => {
+    const fn = state.toast?.onAction;
+    state.toast = null;
+    if (toastTimer !== null) {
+      window.clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    fn?.();
+  });
+
   // 点击背诵时长徽章打开学习成果报告弹窗
   document.getElementById('study-time-badge')?.addEventListener('click', () => {
     state.showReportModal = true;

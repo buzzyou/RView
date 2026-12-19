@@ -25,16 +25,24 @@ import type {
 
 type FilterMode = 'all' | 'due' | string;
 
+type CardEnterAnim =
+  | ''
+  | 'anim-flip-in-forward'
+  | 'anim-flip-in-back'
+  | 'anim-card-from-stack'
+  | 'anim-card-from-top';
+
 interface AppState {
   cards: Card[];
   logs: ReviewLog[];
   filter: FilterMode;
   chapterFilter: string;
   tagFilter: string;
-  /** 本轮右滑跳过的陌生题 ID 队列（自动排到当前队列末尾） */
+  /** 本轮上滑跳过的陌生题 ID 队列（自动排到当前队列末尾） */
   deferredOrder: string[];
   currentIndex: number;
   side: 'front' | 'back';
+  enterAnim: CardEnterAnim;
   transcript: string;
   evaluation: CardEvaluation | null;
   options: EngineOptions;
@@ -89,6 +97,7 @@ const state: AppState = {
   deferredOrder: [],
   currentIndex: 0,
   side: 'front',
+  enterAnim: '',
   transcript: '',
   evaluation: null,
   options: loadOptions(),
@@ -427,7 +436,7 @@ function renderFront(card: Card, listLength: number): string {
   const hasDeferred = state.deferredOrder.length > 0;
 
   return `
-    <section id="front-card" class="flashcard-shell relative bg-white rounded-3xl shadow-md shadow-slate-200/70 border border-slate-200/80 flex flex-col justify-between overflow-hidden will-change-transform">
+    <section id="front-card" class="flashcard-shell ${state.enterAnim} relative bg-white rounded-3xl border border-slate-200/90 flex flex-col justify-between overflow-hidden will-change-transform">
       <!-- 上滑跳过视觉浮层 -->
       <div id="swipe-defer-hint" class="pointer-events-none opacity-0 absolute left-1/2 -translate-x-1/2 bottom-28 z-10 px-3.5 py-1.5 rounded-full bg-amber-500 text-white text-xs font-semibold shadow-md transition-opacity whitespace-nowrap">
         ↑ 松手留到最后
@@ -667,7 +676,7 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
     .join('');
 
   return `
-    <section class="flashcard-shell bg-white rounded-3xl shadow-md shadow-slate-200/70 border border-slate-200/80 flex flex-col overflow-hidden">
+    <section id="back-card" class="flashcard-shell ${state.enterAnim} bg-white rounded-3xl border border-slate-200/90 flex flex-col overflow-hidden will-change-transform">
       <!-- 背面顶栏：精简题目 + 小号正确率 -->
       <div class="px-4 sm:px-6 py-3.5 border-b border-slate-100 bg-slate-50/70 space-y-1.5">
         <div class="flex items-center justify-between gap-2">
@@ -1306,9 +1315,11 @@ function render(): void {
         </div>
       </div>
 
-      <!-- 主闪卡舞台：填满剩余视口高度，一屏看全不下拉 -->
-      <main class="flex-1 min-h-0 max-w-2xl w-full mx-auto px-3.5 sm:px-5 pb-3.5 sm:pb-5 pt-1 flex flex-col">
-        ${mainContent}
+      <!-- 主闪卡舞台：填满剩余视口高度，一屏看全不下拉，带实体卡叠层次 -->
+      <main class="flex-1 min-h-0 max-w-2xl w-full mx-auto px-3.5 sm:px-5 pb-6 sm:pb-7 pt-1 flex flex-col">
+        <div class="card-stage flex-1 min-h-0 flex flex-col">
+          ${mainContent}
+        </div>
       </main>
     </div>
 
@@ -1325,7 +1336,58 @@ function render(): void {
     }
   `;
 
+  state.enterAnim = '';
   bindEvents();
+}
+
+let isAnimatingTransition = false;
+
+function animateFlipOut(
+  elementId: string,
+  direction: 'forward' | 'back',
+  onComplete: () => void
+): void {
+  if (isAnimatingTransition) return;
+  const el = document.getElementById(elementId);
+  if (!el) {
+    onComplete();
+    return;
+  }
+  isAnimatingTransition = true;
+  el.style.transition = 'transform 135ms ease-in, opacity 135ms ease-in';
+  const deg = direction === 'forward' ? -88 : 88;
+  el.style.transform = `rotateY(${deg}deg) scale(0.96)`;
+  el.style.opacity = '0.55';
+  window.setTimeout(() => {
+    isAnimatingTransition = false;
+    onComplete();
+  }, 135);
+}
+
+function animateCardFlyOut(
+  cardEl: HTMLElement | null,
+  direction: 'up' | 'down',
+  onComplete: () => void
+): void {
+  if (isAnimatingTransition) return;
+  if (!cardEl) {
+    onComplete();
+    return;
+  }
+  isAnimatingTransition = true;
+  if (direction === 'up') {
+    cardEl.style.transition = 'transform 200ms cubic-bezier(0.32, 0, 0.67, 0), opacity 200ms ease-in';
+    cardEl.style.transform = 'translateY(-115%) scale(0.92) rotate(-2.5deg)';
+    cardEl.style.opacity = '0';
+  } else {
+    cardEl.style.transition = 'transform 165ms ease-in, opacity 165ms ease-in';
+    cardEl.style.transform = 'translateY(80px) scale(0.94)';
+    cardEl.style.opacity = '0.15';
+  }
+  window.setTimeout(() => {
+    isAnimatingTransition = false;
+    onComplete();
+  }, direction === 'up' ? 200 : 165);
 }
 
 function resetCardInput(): void {
@@ -1351,6 +1413,7 @@ function deferCurrentCard(): void {
     state.currentIndex = 0;
   }
   resetCardInput();
+  state.enterAnim = 'anim-card-from-stack';
   showToast(`已跳过，留到最后一起背（待攻克 ${state.deferredOrder.length} 题）`);
 }
 
@@ -1376,6 +1439,7 @@ function restoreLastDeferredCard(): void {
       state.currentIndex = targetIdx;
     }
     resetCardInput();
+    state.enterAnim = 'anim-card-from-top';
     showToast('已找回刚才跳过的题');
     return;
   }
@@ -1383,6 +1447,7 @@ function restoreLastDeferredCard(): void {
   // 若本轮尚未跳过任何题，下滑平滑回到上一题
   state.currentIndex = (state.currentIndex - 1 + listBefore.length) % listBefore.length;
   resetCardInput();
+  state.enterAnim = 'anim-card-from-top';
   showToast('已回到上一题');
 }
 
@@ -1436,11 +1501,13 @@ function bindSwipeToDefer(): void {
       }
 
       e.preventDefault();
-      deltaY = Math.max(-140, Math.min(140, dy));
-      const progress = Math.abs(deltaY) / 140;
-      const scale = (1 - progress * 0.03).toFixed(3);
-      cardEl.style.transform = `translateY(${deltaY}px) scale(${scale})`;
-      cardEl.style.opacity = String(Math.max(0.68, 1 - progress * 0.32));
+      deltaY = Math.max(-160, Math.min(160, dy));
+      const progress = Math.abs(deltaY) / 160;
+      const scale = (1 - progress * 0.035).toFixed(3);
+      const tiltX = (-(deltaY / 160) * 6).toFixed(2);
+      const rotZ = ((deltaY / 160) * 1.6).toFixed(2);
+      cardEl.style.transform = `translateY(${deltaY}px) rotateX(${tiltX}deg) rotate(${rotZ}deg) scale(${scale})`;
+      cardEl.style.opacity = String(Math.max(0.72, 1 - progress * 0.28));
 
       if (deferHintEl) {
         deferHintEl.style.opacity = deltaY < -38 ? '1' : '0';
@@ -1456,14 +1523,14 @@ function bindSwipeToDefer(): void {
     if (!isTracking) return;
     isTracking = false;
     if (isVertical && deltaY <= -58) {
-      deferCurrentCard();
+      animateCardFlyOut(cardEl, 'up', () => deferCurrentCard());
       return;
     }
     if (isVertical && deltaY >= 58) {
-      restoreLastDeferredCard();
+      animateCardFlyOut(cardEl, 'down', () => restoreLastDeferredCard());
       return;
     }
-    cardEl.style.transition = 'transform 180ms ease, opacity 180ms ease';
+    cardEl.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease';
     cardEl.style.transform = '';
     cardEl.style.opacity = '';
     if (deferHintEl) deferHintEl.style.opacity = '0';
@@ -1519,10 +1586,10 @@ function bindEvents(): void {
   // 上滑跳过 + 下滑找回手势与按钮
   bindSwipeToDefer();
   document.getElementById('btn-defer-card')?.addEventListener('click', () => {
-    deferCurrentCard();
+    animateCardFlyOut(document.getElementById('front-card'), 'up', () => deferCurrentCard());
   });
   document.getElementById('btn-restore-deferred')?.addEventListener('click', () => {
-    restoreLastDeferredCard();
+    animateCardFlyOut(document.getElementById('front-card'), 'down', () => restoreLastDeferredCard());
   });
   // 学科筛选切换
   document.querySelectorAll<HTMLButtonElement>('[data-filter]').forEach((btn) => {
@@ -1607,30 +1674,39 @@ function bindEvents(): void {
     (document.getElementById('transcript-input') as HTMLTextAreaElement | null)?.focus();
   });
 
-  // 翻卡核对
+  // 翻卡核对（3D 实体翻转）
   document.getElementById('btn-flip-check')?.addEventListener('click', () => {
     const card = getCurrentCard();
     if (!card) return;
-    state.evaluation = evaluateCard(state.transcript, card, state.options);
-    state.side = 'back';
-    render();
+    animateFlipOut('front-card', 'forward', () => {
+      state.evaluation = evaluateCard(state.transcript, card, state.options);
+      state.side = 'back';
+      state.enterAnim = 'anim-flip-in-forward';
+      render();
+    });
   });
 
   // 上一题 / 下一题
   document.getElementById('btn-prev-card')?.addEventListener('click', () => {
     const list = getFilteredCards();
     if (list.length === 0) return;
-    state.currentIndex = (state.currentIndex - 1 + list.length) % list.length;
-    resetCardInput();
-    render();
+    animateCardFlyOut(document.getElementById('front-card'), 'down', () => {
+      state.currentIndex = (state.currentIndex - 1 + list.length) % list.length;
+      resetCardInput();
+      state.enterAnim = 'anim-card-from-top';
+      render();
+    });
   });
 
   document.getElementById('btn-next-card')?.addEventListener('click', () => {
     const list = getFilteredCards();
     if (list.length === 0) return;
-    state.currentIndex = (state.currentIndex + 1) % list.length;
-    resetCardInput();
-    render();
+    animateCardFlyOut(document.getElementById('front-card'), 'up', () => {
+      state.currentIndex = (state.currentIndex + 1) % list.length;
+      resetCardInput();
+      state.enterAnim = 'anim-card-from-stack';
+      render();
+    });
   });
 
   // 人工修正（防误杀）
@@ -1643,10 +1719,13 @@ function bindEvents(): void {
     });
   });
 
-  // 翻回正面
+  // 翻回正面（3D 实体回翻）
   document.getElementById('btn-retry-card')?.addEventListener('click', () => {
-    resetCardInput();
-    render();
+    animateFlipOut('back-card', 'back', () => {
+      resetCardInput();
+      state.enterAnim = 'anim-flip-in-back';
+      render();
+    });
   });
 
   // 保存复习记录并下一题
@@ -1659,14 +1738,17 @@ function bindEvents(): void {
     state.deferredOrder = state.deferredOrder.filter((id) => id !== card.id);
     await refreshFromDb();
 
-    const list = getFilteredCards();
-    if (list.length > 0) {
-      state.currentIndex = (state.currentIndex + 1) % list.length;
-    } else {
-      state.currentIndex = 0;
-    }
-    resetCardInput();
-    showToast('已记录并切至下一题');
+    animateCardFlyOut(document.getElementById('back-card'), 'up', () => {
+      const list = getFilteredCards();
+      if (list.length > 0) {
+        state.currentIndex = (state.currentIndex + 1) % list.length;
+      } else {
+        state.currentIndex = 0;
+      }
+      resetCardInput();
+      state.enterAnim = 'anim-card-from-stack';
+      showToast('已记录并切至下一题');
+    });
   });
 
   // 打开/关闭题库弹窗

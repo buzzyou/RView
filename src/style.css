@@ -10,9 +10,113 @@
   }
 }
 
+.card-stage {
+  perspective: 1400px;
+  position: relative;
+}
+
+/* 实体卡叠底层层次感（模拟压在下面的两张纸质闪卡） */
+.card-stage::before,
+.card-stage::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 10px;
+  bottom: 0;
+  border-radius: 1.5rem;
+  background: #ffffff;
+  border: 1px solid rgba(203, 213, 225, 0.7);
+  pointer-events: none;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease;
+}
+
+.card-stage::before {
+  transform: translateY(7px) scale(0.965);
+  opacity: 0.78;
+  z-index: 0;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+}
+
+.card-stage::after {
+  transform: translateY(13px) scale(0.93);
+  opacity: 0.48;
+  z-index: -1;
+}
+
 .flashcard-shell {
+  position: relative;
+  z-index: 2;
   flex: 1 1 auto;
   min-height: 0;
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+  box-shadow:
+    0 12px 28px -8px rgba(15, 23, 42, 0.1),
+    0 2px 6px -1px rgba(15, 23, 42, 0.05);
+}
+
+/* 3D 实体翻卡入场 */
+.anim-flip-in-forward {
+  animation: flipInForward 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-flip-in-back {
+  animation: flipInBack 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 新卡从卡叠底部浮出 */
+.anim-card-from-stack {
+  animation: cardFromStack 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 找回的卡片从顶部抽回落位 */
+.anim-card-from-top {
+  animation: cardFromTop 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes flipInForward {
+  0% {
+    opacity: 0.5;
+    transform: rotateY(88deg) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes flipInBack {
+  0% {
+    opacity: 0.5;
+    transform: rotateY(-88deg) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes cardFromStack {
+  0% {
+    opacity: 0.4;
+    transform: translateY(18px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes cardFromTop {
+  0% {
+    opacity: 0.35;
+    transform: translateY(-90px) scale(0.95) rotate(-1.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
 }
 
 .no-scrollbar::-webkit-scrollbar {

@@ -1,0 +1,1671 @@
+import './style.css';
+import { createDemoCards } from './data/demoCards';
+import { evaluateCard, toggleManualOverride } from './engine/matcher';
+import {
+  ensureSeeded,
+  exportAllData,
+  getAllCards,
+  getAllReviewLogs,
+  getLocalDateKey,
+  importData,
+  INTERVAL_DAYS,
+  loadStudyTime,
+  recordReviewResult,
+  resetDemoData,
+  saveStudyTime,
+} from './storage/db';
+import type {
+  Card,
+  CardEvaluation,
+  EngineOptions,
+  ReviewLog,
+  StudyTimeStats,
+  TrapHighlightSpan,
+} from './types';
+
+type FilterMode = 'all' | 'due' | string;
+
+interface AppState {
+  cards: Card[];
+  logs: ReviewLog[];
+  filter: FilterMode;
+  chapterFilter: string;
+  tagFilter: string;
+  /** 本轮右滑跳过的陌生题 ID 队列（自动排到当前队列末尾） */
+  deferredOrder: string[];
+  currentIndex: number;
+  side: 'front' | 'back';
+  transcript: string;
+  evaluation: CardEvaluation | null;
+  options: EngineOptions;
+  studyTime: StudyTimeStats;
+  showDeckModal: boolean;
+  showSettingsModal: boolean;
+  showReportModal: boolean;
+  toast: string | null;
+}
+
+const SETTINGS_KEY = 'rview_engine_options_v1';
+const SUBJECT_ORDER = ['历史', '道法'];
+
+function getSubjectBadgeStyle(subject: string): string {
+  switch (subject) {
+    case '历史':
+      return 'bg-amber-50 text-amber-700 border-amber-200';
+    case '道法':
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    default:
+      return 'bg-slate-100 text-slate-700 border-slate-200';
+  }
+}
+
+function loadOptions(): EngineOptions {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<EngineOptions>;
+      return { fuzzyLN: Boolean(parsed.fuzzyLN) };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { fuzzyLN: false };
+}
+
+function saveOptions(options: EngineOptions): void {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(options));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const state: AppState = {
+  cards: [],
+  logs: [],
+  filter: 'all',
+  chapterFilter: 'all',
+  tagFilter: '',
+  deferredOrder: [],
+  currentIndex: 0,
+  side: 'front',
+  transcript: '',
+  evaluation: null,
+  options: loadOptions(),
+  studyTime: loadStudyTime(),
+  showDeckModal: false,
+  showSettingsModal: false,
+  showReportModal: false,
+  toast: null,
+};
+
+const IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+let lastActivityAt = Date.now();
+
+function markUserActive(): void {
+  lastActivityAt = Date.now();
+}
+
+function formatDurationShort(totalSeconds: number): string {
+  if (totalSeconds < 60) {
+    return `${totalSeconds}秒`;
+  }
+  const mins = Math.floor(totalSeconds / 60);
+  if (mins < 60) {
+    return `${mins}分`;
+  }
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs}时${remMins}分` : `${hrs}小时`;
+}
+
+function formatDurationDetailed(totalSeconds: number): string {
+  const hrs = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  if (hrs > 0) return `${hrs}小时${mins}分`;
+  if (mins > 0) return `${mins}分${secs}秒`;
+  return `${secs}秒`;
+}
+
+function startStudyTimer(): void {
+  const activityEvents: (keyof WindowEventMap)[] = [
+    'pointerdown',
+    'keydown',
+    'touchstart',
+    'click',
+  ];
+  for (const ev of activityEvents) {
+    window.addEventListener(ev, markUserActive, { passive: true });
+  }
+
+  let unsavedTicks = 0;
+  window.setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    if (Date.now() - lastActivityAt > IDLE_TIMEOUT_MS) return;
+
+    const today = getLocalDateKey();
+    if (state.studyTime.todayDate !== today) {
+      state.studyTime = {
+        totalSeconds: state.studyTime.totalSeconds,
+        todayDate: today,
+        todaySeconds: 0,
+      };
+    }
+
+    state.studyTime.todaySeconds += 1;
+    state.studyTime.totalSeconds += 1;
+    unsavedTicks += 1;
+
+    // 直接更新顶栏时长文字，不触发整页重绘，避免打断输入法
+    const badge = document.getElementById('study-time-badge');
+    if (badge) {
+      badge.textContent = `今日 ${formatDurationShort(state.studyTime.todaySeconds)}`;
+    }
+
+    // 每 5 秒落盘一次，减少写入频率
+    if (unsavedTicks >= 5) {
+      saveStudyTime(state.studyTime);
+      unsavedTicks = 0;
+    }
+  }, 1000);
+
+  window.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      saveStudyTime(state.studyTime);
+    } else {
+      markUserActive();
+    }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    saveStudyTime(state.studyTime);
+  });
+}
+
+let toastTimer: number | null = null;
+
+function showToast(msg: string): void {
+  state.toast = msg;
+  render();
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
+  }
+  toastTimer = window.setTimeout(() => {
+    state.toast = null;
+    render();
+  }, 2400);
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getOrderedSubjects(): string[] {
+  const unique = Array.from(new Set(state.cards.map((c) => c.subject)));
+  return unique.sort((a, b) => {
+    const ia = SUBJECT_ORDER.indexOf(a);
+    const ib = SUBJECT_ORDER.indexOf(b);
+    if (ia === -1 && ib === -1) return a.localeCompare(b, 'zh-CN');
+    if (ia === -1) return 1;
+    if (ib === -1) return -1;
+    return ia - ib;
+  });
+}
+
+function getChaptersForCurrentSubject(): string[] {
+  if (state.filter === 'all' || state.filter === 'due') return [];
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const c of state.cards) {
+    if (c.subject === state.filter && c.chapter && !seen.has(c.chapter)) {
+      seen.add(c.chapter);
+      list.push(c.chapter);
+    }
+  }
+  return list;
+}
+
+function getFilteredCards(): Card[] {
+  const now = Date.now();
+  let list = state.cards;
+
+  if (state.filter === 'due') {
+    list = list.filter((c) => c.next_review_at <= now);
+  } else if (state.filter !== 'all') {
+    list = list.filter((c) => c.subject === state.filter);
+    if (state.chapterFilter !== 'all') {
+      list = list.filter((c) => c.chapter === state.chapterFilter);
+    }
+  }
+
+  if (state.tagFilter) {
+    list = list.filter((c) => c.tags?.includes(state.tagFilter));
+  }
+
+  // 把本轮右滑跳过的陌生题排到当前队列最后（保持跳过顺序）
+  if (state.deferredOrder.length > 0) {
+    const deferredIndex = new Map(state.deferredOrder.map((id, idx) => [id, idx]));
+    const normalCards: Card[] = [];
+    const deferredCards: Card[] = [];
+    for (const card of list) {
+      if (deferredIndex.has(card.id)) {
+        deferredCards.push(card);
+      } else {
+        normalCards.push(card);
+      }
+    }
+    deferredCards.sort((a, b) => (deferredIndex.get(a.id) ?? 0) - (deferredIndex.get(b.id) ?? 0));
+    return [...normalCards, ...deferredCards];
+  }
+
+  return list;
+}
+
+function getCurrentCard(): Card | null {
+  const list = getFilteredCards();
+  if (list.length === 0) return null;
+  if (state.currentIndex >= list.length) {
+    state.currentIndex = 0;
+  }
+  return list[state.currentIndex] ?? null;
+}
+
+function formatReviewDue(nextReviewAt: number): { label: string; isDue: boolean } {
+  const diff = nextReviewAt - Date.now();
+  if (diff <= 0) {
+    return { label: '待复习', isDue: true };
+  }
+  const days = Math.ceil(diff / (24 * 60 * 60 * 1000));
+  return { label: `${days}天后`, isDue: false };
+}
+
+function renderTranscriptWithTrapWaves(raw: string, spans: TrapHighlightSpan[]): string {
+  if (spans.length === 0) {
+    return escapeHtml(raw);
+  }
+
+  const sorted = [...spans].sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged: TrapHighlightSpan[] = [];
+  for (const s of sorted) {
+    const prev = merged[merged.length - 1];
+    if (prev && s.start < prev.end) {
+      if (s.end > prev.end) {
+        prev.end = s.end;
+      }
+      continue;
+    }
+    merged.push({ ...s });
+  }
+
+  let html = '';
+  let cursor = 0;
+  for (const span of merged) {
+    const start = Math.max(cursor, span.start);
+    const end = Math.min(raw.length, span.end);
+    if (start > cursor) {
+      html += escapeHtml(raw.slice(cursor, start));
+    }
+    if (end > start) {
+      html += `<mark class="trap-wave" title="${escapeHtml(span.warning)}">${escapeHtml(
+        raw.slice(start, end)
+      )}</mark>`;
+      cursor = end;
+    }
+  }
+  if (cursor < raw.length) {
+    html += escapeHtml(raw.slice(cursor));
+  }
+  return html;
+}
+
+function getNextIntervalShort(card: Card, evaluation: CardEvaluation): string {
+  const hasIssue = evaluation.point_results.some(
+    (p) => p.status === 'MISSED' || p.status === 'TRAP'
+  );
+  if (hasIssue) {
+    return '1天后巩固';
+  }
+  const step = Math.max(0, Math.min(card.interval_step ?? 0, INTERVAL_DAYS.length - 1));
+  return `${INTERVAL_DAYS[step]}天后复习`;
+}
+
+function renderCardTags(tags?: string[]): string {
+  if (!tags || tags.length === 0) return '';
+  return `
+    <div class="flex items-center gap-1.5 flex-wrap">
+      ${tags
+        .map(
+          (tag) => `
+          <button
+            type="button"
+            data-tag="${escapeHtml(tag)}"
+            class="px-2 py-0.5 rounded-md text-[11px] font-medium transition cursor-pointer ${
+              state.tagFilter === tag
+                ? 'bg-indigo-600 text-white'
+                : 'bg-slate-100 text-slate-500 hover:bg-indigo-50 hover:text-indigo-600'
+            }"
+          >
+            #${escapeHtml(tag)}
+          </button>
+        `
+        )
+        .join('')}
+    </div>
+  `;
+}
+
+function renderFront(card: Card, listLength: number): string {
+  const subjectBadgeColor = getSubjectBadgeStyle(card.subject);
+  const isDeferred = state.deferredOrder.includes(card.id);
+
+  return `
+    <section id="front-card" class="flashcard-shell relative bg-white rounded-3xl shadow-md shadow-slate-200/70 border border-slate-200/80 flex flex-col justify-between overflow-hidden will-change-transform">
+      <!-- 上滑跳过视觉浮层 -->
+      <div id="swipe-defer-hint" class="pointer-events-none opacity-0 absolute left-1/2 -translate-x-1/2 bottom-28 z-10 px-3.5 py-1.5 rounded-full bg-amber-500 text-white text-xs font-semibold shadow-md transition-opacity whitespace-nowrap">
+        ↑ 松手留到最后
+      </div>
+
+      <!-- 卡片顶栏：极简一行 -->
+      <div class="px-4 sm:px-6 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="shrink-0 px-2 py-0.5 text-[11px] font-semibold rounded-full border ${subjectBadgeColor}">
+            ${escapeHtml(card.subject)}
+          </span>
+          ${
+            isDeferred
+              ? `<span class="shrink-0 px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-amber-100 text-amber-700">留后攻克</span>`
+              : ''
+          }
+          ${
+            card.chapter
+              ? `<span class="text-xs text-slate-400 truncate">${escapeHtml(card.chapter)}</span>`
+              : ''
+          }
+        </div>
+        <div class="shrink-0 flex items-center gap-1 text-xs text-slate-500">
+          <button id="btn-prev-card" type="button" aria-label="上一题" class="w-7 h-7 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 hover:text-slate-800 transition cursor-pointer">‹</button>
+          <span class="font-semibold text-slate-700 tabular-nums min-w-[3.2rem] text-center">${state.currentIndex + 1} / ${listLength}</span>
+          <button id="btn-next-card" type="button" aria-label="下一题" class="w-7 h-7 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 hover:text-slate-800 transition cursor-pointer">›</button>
+        </div>
+      </div>
+
+      <!-- 卡片视觉核心：大号题目居中呈现 -->
+      <div class="flex-1 px-5 sm:px-8 py-6 sm:py-9 flex flex-col justify-center gap-3.5">
+        <h2 class="text-2xl sm:text-3xl md:text-[2rem] font-bold text-slate-900 leading-snug tracking-tight">
+          ${escapeHtml(card.question)}
+        </h2>
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          ${renderCardTags(card.tags)}
+          <button id="btn-defer-card" type="button" class="text-[11px] text-slate-400 hover:text-amber-600 px-2 py-0.5 rounded-md hover:bg-amber-50 transition cursor-pointer">
+            上滑或点此留到最后 ↑
+          </button>
+        </div>
+      </div>
+
+      <!-- 底部紧凑口述区 + 直接翻卡按钮 -->
+      <div class="px-4 sm:px-6 pb-4 sm:pb-6 pt-2 space-y-2.5 bg-slate-50/50 border-t border-slate-100">
+        <div class="relative">
+          <textarea
+            id="transcript-input"
+            rows="2"
+            placeholder="点此用输入法语音口述，或直接点下方翻卡看答案..."
+            class="w-full rounded-2xl border border-slate-200 bg-white focus:border-indigo-400 focus:ring-3 focus:ring-indigo-100 px-3.5 py-2.5 pr-12 text-sm sm:text-base text-slate-800 leading-relaxed outline-none transition resize-none"
+          >${escapeHtml(state.transcript)}</textarea>
+          ${
+            state.transcript.length > 0
+              ? `<button id="btn-clear-text" type="button" class="absolute right-2.5 top-2.5 text-[11px] text-slate-400 hover:text-slate-600 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 transition cursor-pointer">清空</button>`
+              : ''
+          }
+        </div>
+
+        <button
+          id="btn-flip-check"
+          type="button"
+          class="w-full py-3.5 px-6 rounded-2xl font-semibold text-base bg-indigo-600 text-white hover:bg-indigo-700 active:scale-[0.99] shadow-sm shadow-indigo-200 transition cursor-pointer"
+        >
+          ${state.transcript.trim() ? '翻卡比对答案' : '翻转查看答案'}
+        </button>
+      </div>
+    </section>
+  `;
+}
+
+function renderBack(card: Card, evaluation: CardEvaluation, listLength: number): string {
+  const hasTranscript = evaluation.raw_transcript.trim().length > 0;
+  const scorePct = Math.round(evaluation.score_rate * 100);
+  const hitCount = evaluation.point_results.filter(
+    (p) => p.status === 'HIT' || p.status === 'MANUAL_HIT'
+  ).length;
+  const totalCount = evaluation.point_results.length;
+  const trapCount = evaluation.point_results.filter((p) => p.status === 'TRAP').length;
+
+  const scorePillStyle =
+    scorePct === 100
+      ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+      : trapCount > 0
+      ? 'text-rose-700 bg-rose-50 border-rose-200'
+      : 'text-amber-700 bg-amber-50 border-amber-200';
+
+  const pointsHtml = evaluation.point_results
+    .map((pt, idx) => {
+      // 未输入口述直接翻卡看答案时：中性卡片展示标准采分点，点右侧可一键标记“背对了”
+      if (!hasTranscript && pt.status === 'MISSED') {
+        return `
+          <div class="rounded-2xl border border-slate-200 bg-white p-3.5 flex items-start justify-between gap-2.5">
+            <div class="space-y-1 flex-1 min-w-0">
+              <div class="text-[11px] font-semibold text-slate-400">采分点 ${idx + 1}</div>
+              <p class="text-[15px] sm:text-base font-medium text-slate-800 leading-relaxed">${escapeHtml(pt.text)}</p>
+            </div>
+            <button
+              type="button"
+              data-toggle-point="${escapeHtml(pt.point_id)}"
+              class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 font-medium transition cursor-pointer"
+            >
+              背对了
+            </button>
+          </div>
+        `;
+      }
+
+      if (pt.status === 'HIT') {
+        return `
+          <div class="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3.5">
+            <div class="flex items-center gap-2 mb-1">
+              <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-emerald-600 text-white">命中</span>
+              <span class="text-[11px] text-emerald-700/80 font-medium">采分点 ${idx + 1}</span>
+            </div>
+            <p class="text-[15px] sm:text-base font-medium text-emerald-950 leading-relaxed">${escapeHtml(pt.text)}</p>
+          </div>
+        `;
+      }
+
+      if (pt.status === 'MANUAL_HIT') {
+        return `
+          <div class="rounded-2xl border border-teal-200 bg-teal-50/80 p-3.5 flex items-start justify-between gap-2.5">
+            <div class="space-y-1 flex-1 min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-teal-600 text-white">已掌握</span>
+                <span class="text-[11px] text-teal-700/80 font-medium">采分点 ${idx + 1}</span>
+              </div>
+              <p class="text-[15px] sm:text-base font-medium text-teal-950 leading-relaxed">${escapeHtml(pt.text)}</p>
+            </div>
+            <button
+              type="button"
+              data-toggle-point="${escapeHtml(pt.point_id)}"
+              class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-teal-300 text-teal-700 hover:bg-teal-100 transition cursor-pointer"
+            >
+              撤销
+            </button>
+          </div>
+        `;
+      }
+
+      if (pt.status === 'TRAP') {
+        return `
+          <div class="rounded-2xl border-2 border-rose-500 bg-rose-50 p-3.5 space-y-2.5">
+            <div class="flex items-start justify-between gap-2.5">
+              <div class="space-y-1 flex-1 min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-rose-600 text-white">雷区词</span>
+                  <span class="text-[11px] text-rose-700 font-medium">采分点 ${idx + 1}</span>
+                  ${
+                    pt.triggered_trap
+                      ? `<span class="text-[11px] text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded">误说：${escapeHtml(
+                          pt.triggered_trap.word
+                        )}</span>`
+                      : ''
+                  }
+                </div>
+                <p class="text-[15px] sm:text-base font-semibold text-rose-950 leading-relaxed">${escapeHtml(
+                  pt.text
+                )}</p>
+              </div>
+              <button
+                type="button"
+                data-toggle-point="${escapeHtml(pt.point_id)}"
+                class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-rose-300 bg-white text-rose-700 hover:bg-rose-100 font-medium transition cursor-pointer"
+              >
+                背对了
+              </button>
+            </div>
+            ${
+              pt.triggered_trap
+                ? `<div class="rounded-xl bg-rose-100/80 border border-rose-200 px-3 py-2 text-xs text-rose-900 leading-relaxed">
+                     <span class="font-bold">辨析：</span>${escapeHtml(pt.triggered_trap.warning)}
+                   </div>`
+                : ''
+            }
+          </div>
+        `;
+      }
+
+      // MISSED (with transcript)
+      const missingHint = pt.missing_anchor_groups
+        .map((g) => g[0])
+        .filter(Boolean)
+        .join('、');
+
+      return `
+        <div class="rounded-2xl border border-rose-200 bg-rose-50/40 p-3.5 flex items-start justify-between gap-2.5">
+          <div class="space-y-1 flex-1 min-w-0">
+            <div class="flex items-center gap-2">
+              <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-rose-100 text-rose-700">漏背</span>
+              <span class="text-[11px] text-rose-600/80 font-medium">采分点 ${idx + 1}</span>
+            </div>
+            <p class="text-[15px] sm:text-base font-medium text-rose-800 leading-relaxed">${escapeHtml(pt.text)}</p>
+            ${
+              missingHint
+                ? `<p class="text-[11px] text-slate-500">漏词：<span class="font-semibold text-rose-600">${escapeHtml(
+                    missingHint
+                  )}</span></p>`
+                : ''
+            }
+          </div>
+          <button
+            type="button"
+            data-toggle-point="${escapeHtml(pt.point_id)}"
+            class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 font-medium transition cursor-pointer"
+          >
+            背对了
+          </button>
+        </div>
+      `;
+    })
+    .join('');
+
+  return `
+    <section class="flashcard-shell bg-white rounded-3xl shadow-md shadow-slate-200/70 border border-slate-200/80 flex flex-col overflow-hidden">
+      <!-- 背面顶栏：精简题目 + 小号正确率 -->
+      <div class="px-4 sm:px-6 py-3.5 border-b border-slate-100 bg-slate-50/70 space-y-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] text-slate-500 truncate">${escapeHtml(card.subject)} · ${state.currentIndex + 1}/${listLength}</span>
+          ${
+            hasTranscript || hitCount > 0
+              ? `<span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] font-semibold ${scorePillStyle}">
+                   ${scorePct}% (${hitCount}/${totalCount})
+                 </span>`
+              : `<span class="shrink-0 text-[11px] text-slate-400">标准答案对照</span>`
+          }
+        </div>
+        <h2 class="text-base sm:text-lg font-bold text-slate-900 leading-snug">
+          ${escapeHtml(card.question)}
+        </h2>
+      </div>
+
+      <!-- 仅在有口述文本时展示原文区（节省首屏空间） -->
+      ${
+        hasTranscript
+          ? `<div class="px-4 sm:px-6 py-2.5 border-b border-slate-100 bg-slate-50/35">
+               <p class="text-xs sm:text-sm text-slate-500 leading-relaxed break-words">
+                 <span class="text-slate-400 mr-1">口述：</span>${renderTranscriptWithTrapWaves(
+                   evaluation.raw_transcript,
+                   evaluation.trap_spans
+                 )}
+               </p>
+             </div>`
+          : ''
+      }
+
+      <!-- 采分点对照区（内部可滚动，保证按钮始终触手可及） -->
+      <div class="flex-1 overflow-y-auto px-4 sm:px-6 py-3.5 space-y-2.5">
+        ${pointsHtml}
+      </div>
+
+      <!-- 卡片底部固定操作栏 -->
+      <div class="px-4 sm:px-6 py-3 border-t border-slate-100 bg-slate-50/70 flex items-center gap-2.5">
+        <button
+          id="btn-retry-card"
+          type="button"
+          class="px-4 py-3 rounded-2xl font-semibold text-sm border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 transition cursor-pointer shrink-0"
+        >
+          翻回正面
+        </button>
+        <button
+          id="btn-save-next"
+          type="button"
+          class="flex-1 py-3 px-4 rounded-2xl font-semibold text-sm sm:text-base bg-indigo-600 text-white hover:bg-indigo-700 active:scale-[0.99] shadow-sm shadow-indigo-200 transition cursor-pointer"
+        >
+          下一题 · ${escapeHtml(getNextIntervalShort(card, evaluation))} →
+        </button>
+      </div>
+    </section>
+  `;
+}
+
+function renderDeckModal(): string {
+  if (!state.showDeckModal) return '';
+
+  const listItems = state.cards
+    .map((c, idx) => {
+      const due = formatReviewDue(c.next_review_at);
+      const badgeStyle = getSubjectBadgeStyle(c.subject);
+      return `
+        <div class="p-3 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30 transition flex items-center justify-between gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1.5 mb-1 flex-wrap">
+              <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded border ${badgeStyle}">${escapeHtml(
+                c.subject
+              )}</span>
+              ${
+                c.tags?.[0]
+                  ? `<span class="text-[11px] text-slate-500">${escapeHtml(c.tags[0])}</span>`
+                  : ''
+              }
+              <span class="text-[11px] ${due.isDue ? 'text-rose-600 font-medium' : 'text-slate-400'}">${
+                due.label
+              }</span>
+            </div>
+            <p class="text-sm font-medium text-slate-800 truncate">${escapeHtml(c.question)}</p>
+          </div>
+          <button
+            type="button"
+            data-jump-card="${idx}"
+            class="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+          >
+            练习
+          </button>
+        </div>
+      `;
+    })
+    .join('');
+
+  return `
+    <div id="modal-deck-backdrop" class="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+        <div class="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+          <div>
+            <h3 class="text-sm sm:text-base font-bold text-slate-900">题库与备份（${state.cards.length} 题 · ${state.logs.length} 条记录）</h3>
+          </div>
+          <button id="btn-close-deck" type="button" class="text-xs text-slate-500 hover:text-slate-800 px-2.5 py-1 rounded-lg hover:bg-slate-100 cursor-pointer">关闭</button>
+        </div>
+
+        <div class="px-4 sm:px-5 py-3 bg-slate-50 border-b border-slate-100 flex flex-wrap items-center gap-2">
+          <button id="btn-export-json" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition cursor-pointer">
+            导出 JSON
+          </button>
+          <label class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 transition cursor-pointer">
+            导入（合并）
+            <input id="input-import-merge" type="file" accept=".json,application/json" class="hidden" />
+          </label>
+          <label class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-rose-200 text-rose-700 hover:bg-rose-50 transition cursor-pointer">
+            导入（覆盖）
+            <input id="input-import-overwrite" type="file" accept=".json,application/json" class="hidden" />
+          </label>
+          <button id="btn-reset-demo" type="button" class="ml-auto px-2.5 py-1.5 rounded-lg text-xs text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer">
+            重置题库
+          </button>
+        </div>
+
+        <div class="p-4 overflow-y-auto space-y-2 flex-1">
+          ${listItems || '<p class="text-sm text-slate-400 text-center py-8">题库为空</p>'}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+interface SubjectStat {
+  subject: string;
+  totalCards: number;
+  practicedCards: number;
+  attempts: number;
+  avgScorePct: number | null;
+}
+
+interface WeakCardStat {
+  card: Card;
+  cardIndex: number;
+  attempts: number;
+  trapCount: number;
+  avgScorePct: number;
+}
+
+interface ReportStats {
+  todayAttempts: number;
+  todayAvgPct: number | null;
+  totalAttempts: number;
+  totalAvgPct: number | null;
+  totalTrapTriggers: number;
+  subjectStats: SubjectStat[];
+  weakCards: WeakCardStat[];
+}
+
+function computeReportStats(): ReportStats {
+  const todayKey = getLocalDateKey();
+  const cardById = new Map<string, { card: Card; index: number }>();
+  state.cards.forEach((c, idx) => cardById.set(c.id, { card: c, index: idx }));
+
+  let todayAttempts = 0;
+  let todayScoreSum = 0;
+  let totalScoreSum = 0;
+  let totalTrapTriggers = 0;
+
+  const perCard = new Map<
+    string,
+    { attempts: number; scoreSum: number; trapCount: number }
+  >();
+  const perSubject = new Map<
+    string,
+    { attempts: number; scoreSum: number; cardIds: Set<string> }
+  >();
+
+  for (const log of state.logs) {
+    const score = typeof log.score_rate === 'number' ? log.score_rate : 0;
+    totalScoreSum += score;
+    if (log.trap_triggered) totalTrapTriggers += 1;
+
+    const logDate = getLocalDateKey(new Date(log.timestamp));
+    if (logDate === todayKey) {
+      todayAttempts += 1;
+      todayScoreSum += score;
+    }
+
+    const prevCard = perCard.get(log.card_id) ?? { attempts: 0, scoreSum: 0, trapCount: 0 };
+    prevCard.attempts += 1;
+    prevCard.scoreSum += score;
+    if (log.trap_triggered) prevCard.trapCount += 1;
+    perCard.set(log.card_id, prevCard);
+
+    const cardMeta = cardById.get(log.card_id);
+    if (cardMeta) {
+      const subj = cardMeta.card.subject;
+      const prevSubj = perSubject.get(subj) ?? { attempts: 0, scoreSum: 0, cardIds: new Set<string>() };
+      prevSubj.attempts += 1;
+      prevSubj.scoreSum += score;
+      prevSubj.cardIds.add(log.card_id);
+      perSubject.set(subj, prevSubj);
+    }
+  }
+
+  const subjects = getOrderedSubjects();
+  const subjectStats: SubjectStat[] = subjects.map((subject) => {
+    const totalCards = state.cards.filter((c) => c.subject === subject).length;
+    const agg = perSubject.get(subject);
+    return {
+      subject,
+      totalCards,
+      practicedCards: agg ? agg.cardIds.size : 0,
+      attempts: agg ? agg.attempts : 0,
+      avgScorePct: agg && agg.attempts > 0 ? Math.round((agg.scoreSum / agg.attempts) * 100) : null,
+    };
+  });
+
+  const weakCards: WeakCardStat[] = [];
+  for (const [cardId, agg] of perCard.entries()) {
+    const meta = cardById.get(cardId);
+    if (!meta) continue;
+    const avgScorePct = Math.round((agg.scoreSum / agg.attempts) * 100);
+    if (avgScorePct < 100 || agg.trapCount > 0) {
+      weakCards.push({
+        card: meta.card,
+        cardIndex: meta.index,
+        attempts: agg.attempts,
+        trapCount: agg.trapCount,
+        avgScorePct,
+      });
+    }
+  }
+  weakCards.sort((a, b) => {
+    if (b.trapCount !== a.trapCount) return b.trapCount - a.trapCount;
+    if (a.avgScorePct !== b.avgScorePct) return a.avgScorePct - b.avgScorePct;
+    return b.attempts - a.attempts;
+  });
+
+  return {
+    todayAttempts,
+    todayAvgPct: todayAttempts > 0 ? Math.round((todayScoreSum / todayAttempts) * 100) : null,
+    totalAttempts: state.logs.length,
+    totalAvgPct: state.logs.length > 0 ? Math.round((totalScoreSum / state.logs.length) * 100) : null,
+    totalTrapTriggers,
+    subjectStats,
+    weakCards: weakCards.slice(0, 5),
+  };
+}
+
+function buildShareReportText(stats: ReportStats): string {
+  const today = getLocalDateKey();
+  const lines: string[] = [
+    `【声忆背诵报告 · ${today}】`,
+    `今日背诵：${formatDurationDetailed(state.studyTime.todaySeconds)}（完成 ${stats.todayAttempts} 题${
+      stats.todayAvgPct !== null ? `，正确率 ${stats.todayAvgPct}%` : ''
+    }）`,
+    `累计进度：${formatDurationDetailed(state.studyTime.totalSeconds)}（共 ${stats.totalAttempts} 题次${
+      stats.totalAvgPct !== null ? `，综合正确率 ${stats.totalAvgPct}%` : ''
+    }）`,
+  ];
+
+  const subjParts = stats.subjectStats
+    .filter((s) => s.attempts > 0)
+    .map((s) => `${s.subject} ${s.avgScorePct}%（已练 ${s.practicedCards}/${s.totalCards} 题）`);
+  if (subjParts.length > 0) {
+    lines.push(`分科表现：${subjParts.join(' ｜ ')}`);
+  }
+
+  if (stats.weakCards.length > 0) {
+    const weakTitles = stats.weakCards
+      .slice(0, 3)
+      .map((w, i) => `${i + 1}. [${w.card.subject}] ${w.card.question}（${w.avgScorePct}%）`);
+    lines.push(`重点待巩固：\n${weakTitles.join('\n')}`);
+  } else if (stats.totalAttempts > 0) {
+    lines.push('薄弱题：暂无，目前背过的题目全部掌握！');
+  }
+
+  return lines.join('\n');
+}
+
+async function copyTextSafely(text: string): Promise<boolean> {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fallback below
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function renderReportModal(): string {
+  if (!state.showReportModal) return '';
+
+  const stats = computeReportStats();
+
+  const subjectRows = stats.subjectStats
+    .map((s) => {
+      const pct = s.avgScorePct ?? 0;
+      const barColor =
+        s.subject === '历史'
+          ? 'bg-amber-500'
+          : s.subject === '道法'
+          ? 'bg-emerald-500'
+          : 'bg-indigo-500';
+      return `
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <div class="flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded-full border font-semibold ${getSubjectBadgeStyle(s.subject)}">${escapeHtml(
+                s.subject
+              )}</span>
+              <span class="text-slate-500">已背 ${s.practicedCards}/${s.totalCards} 题 · ${s.attempts} 次</span>
+            </div>
+            <span class="font-bold text-slate-800">${s.avgScorePct !== null ? `${s.avgScorePct}%` : '暂无记录'}</span>
+          </div>
+          <div class="h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div class="h-full rounded-full ${barColor} transition-all" style="width: ${pct}%"></div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const weakListHtml =
+    stats.weakCards.length > 0
+      ? stats.weakCards
+          .map(
+            (w) => `
+          <div class="p-3 rounded-xl border border-slate-200 bg-slate-50/60 flex items-center justify-between gap-2.5">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5 mb-0.5 flex-wrap">
+                <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded border ${getSubjectBadgeStyle(
+                  w.card.subject
+                )}">${escapeHtml(w.card.subject)}</span>
+                <span class="text-[11px] font-semibold text-rose-600">正确率 ${w.avgScorePct}%</span>
+                ${
+                  w.trapCount > 0
+                    ? `<span class="text-[11px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-medium">踩雷 ${w.trapCount} 次</span>`
+                    : ''
+                }
+              </div>
+              <p class="text-xs sm:text-sm font-medium text-slate-800 truncate">${escapeHtml(w.card.question)}</p>
+            </div>
+            <button
+              type="button"
+              data-report-jump="${w.cardIndex}"
+              class="shrink-0 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 transition cursor-pointer"
+            >
+              去攻克
+            </button>
+          </div>
+        `
+          )
+          .join('')
+      : `<p class="text-xs text-slate-400 text-center py-5">${
+          stats.totalAttempts === 0
+            ? '完成第一道背诵并点「下一题」后，这里会自动汇总你的薄弱题。'
+            : '太棒了，目前练习过的题目均已全部掌握！'
+        }</p>`;
+
+  return `
+    <div id="modal-report-backdrop" class="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[88vh] flex flex-col overflow-hidden">
+        <!-- 标题栏 -->
+        <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+          <div>
+            <h3 class="text-base font-bold text-slate-900">学习成果报告</h3>
+            <p class="text-[11px] text-slate-400">本地实时统计 · 切后台自动暂停计时</p>
+          </div>
+          <button id="btn-close-report" type="button" class="text-xs text-slate-500 hover:text-slate-800 px-2.5 py-1 rounded-lg hover:bg-slate-100 cursor-pointer">关闭</button>
+        </div>
+
+        <div class="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1">
+          <!-- 4 张核心概览指标卡 -->
+          <div class="grid grid-cols-2 gap-2.5">
+            <div class="rounded-2xl bg-indigo-50/70 border border-indigo-100 p-3.5">
+              <div class="text-[11px] text-indigo-600 font-medium">今日背诵时长</div>
+              <div class="text-lg sm:text-xl font-extrabold text-indigo-950 mt-0.5 tabular-nums">${formatDurationDetailed(
+                state.studyTime.todaySeconds
+              )}</div>
+            </div>
+            <div class="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5">
+              <div class="text-[11px] text-slate-500 font-medium">累计总时长</div>
+              <div class="text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums">${formatDurationDetailed(
+                state.studyTime.totalSeconds
+              )}</div>
+            </div>
+            <div class="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5">
+              <div class="text-[11px] text-slate-500 font-medium">背诵题次</div>
+              <div class="text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                今日 ${stats.todayAttempts} <span class="text-xs font-semibold text-slate-400">/ 累计 ${stats.totalAttempts}</span>
+              </div>
+            </div>
+            <div class="rounded-2xl bg-emerald-50/70 border border-emerald-100 p-3.5">
+              <div class="text-[11px] text-emerald-700 font-medium">综合平均正确率</div>
+              <div class="text-lg sm:text-xl font-extrabold text-emerald-950 mt-0.5 tabular-nums">
+                ${stats.totalAvgPct !== null ? `${stats.totalAvgPct}%` : '—'}
+                ${
+                  stats.todayAvgPct !== null
+                    ? `<span class="text-xs font-semibold text-emerald-600 ml-1">今日 ${stats.todayAvgPct}%</span>`
+                    : ''
+                }
+              </div>
+            </div>
+          </div>
+
+          <!-- 分学科正确率条 -->
+          <div class="space-y-3">
+            <h4 class="text-xs font-bold text-slate-700 tracking-wide">分学科正确率</h4>
+            <div class="space-y-3">
+              ${subjectRows}
+            </div>
+          </div>
+
+          <!-- 高频易错 / 踩雷薄弱榜 -->
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between">
+              <h4 class="text-xs font-bold text-slate-700 tracking-wide">薄弱 / 踩雷榜（Top 5）</h4>
+              ${
+                stats.totalTrapTriggers > 0
+                  ? `<span class="text-[11px] text-rose-600 font-medium">累计触发雷区 ${stats.totalTrapTriggers} 次</span>`
+                  : ''
+              }
+            </div>
+            <div class="space-y-2">
+              ${weakListHtml}
+            </div>
+          </div>
+        </div>
+
+        <!-- 底部一键复制战报 -->
+        <div class="px-5 py-3 border-t border-slate-100 bg-slate-50/80 flex items-center justify-end gap-2">
+          <button
+            id="btn-copy-report"
+            type="button"
+            class="w-full py-2.5 px-4 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition cursor-pointer"
+          >
+            一键复制今日背诵战报
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSettingsModal(): string {
+  if (!state.showSettingsModal) return '';
+
+  return `
+    <div id="modal-settings-backdrop" class="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+      <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md overflow-hidden">
+        <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+          <h3 class="text-base font-bold text-slate-900">比对引擎设置</h3>
+          <button id="btn-close-settings" type="button" class="text-xs text-slate-500 hover:text-slate-800 px-2.5 py-1 rounded-lg hover:bg-slate-100 cursor-pointer">关闭</button>
+        </div>
+        <div class="p-5 space-y-4">
+          <label class="flex items-start justify-between gap-4 cursor-pointer">
+            <div>
+              <div class="text-sm font-semibold text-slate-800">南方口音容错（l / n 不分）</div>
+              <p class="text-xs text-slate-500 mt-0.5">
+                默认关闭。开启后会将拼音声母 l 统一映射为 n，避免边鼻音口音导致采分点误杀。
+              </p>
+            </div>
+            <input
+              id="toggle-fuzzy-ln"
+              type="checkbox"
+              ${state.options.fuzzyLN ? 'checked' : ''}
+              class="mt-1 w-5 h-5 accent-indigo-600 rounded cursor-pointer"
+            />
+          </label>
+
+          <div class="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 text-xs text-slate-600 space-y-1">
+            <div class="font-semibold text-slate-700">已默认启用的智能容错：</div>
+            <div>• 平翘舌统一（zh/ch/sh → z/c/s）</div>
+            <div>• 前后鼻音统一（ang/eng/ing → an/en/in）</div>
+            <div>• 口语水词过滤（保留“不、非、无、没有”等否定词）</div>
+            <div>• 雷区词口误自纠（先错后改自动解除拦截）</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function render(): void {
+  const app = document.getElementById('app');
+  if (!app) return;
+
+  const subjects = getOrderedSubjects();
+  const dueCount = state.cards.filter((c) => c.next_review_at <= Date.now()).length;
+  const chapters = getChaptersForCurrentSubject();
+  const filtered = getFilteredCards();
+  const currentCard = getCurrentCard();
+
+  const filterButtons = [
+    { key: 'all', label: `全部 ${state.cards.length}` },
+    { key: 'due', label: `待复习 ${dueCount}` },
+    ...subjects.map((s) => ({
+      key: s,
+      label: `${s} ${state.cards.filter((c) => c.subject === s).length}`,
+    })),
+  ]
+    .map(
+      (f) => `
+      <button
+        type="button"
+        data-filter="${escapeHtml(f.key)}"
+        class="shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold transition cursor-pointer ${
+          state.filter === f.key
+            ? 'bg-indigo-600 text-white shadow-xs'
+            : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+        }"
+      >
+        ${escapeHtml(f.label)}
+      </button>
+    `
+    )
+    .join('');
+
+  // 紧凑单行单元下拉选择器，绝不占满手机上半屏
+  const chapterSelect =
+    chapters.length > 0
+      ? `
+      <select
+        id="select-chapter"
+        aria-label="选择单元"
+        class="shrink-0 max-w-[165px] sm:max-w-[240px] truncate px-2.5 py-1 rounded-full text-xs font-medium bg-white border border-slate-200 text-slate-700 outline-none focus:border-indigo-400 cursor-pointer"
+      >
+        <option value="all" ${state.chapterFilter === 'all' ? 'selected' : ''}>全部单元</option>
+        ${chapters
+          .map(
+            (ch) =>
+              `<option value="${escapeHtml(ch)}" ${state.chapterFilter === ch ? 'selected' : ''}>${escapeHtml(
+                ch
+              )}</option>`
+          )
+          .join('')}
+      </select>
+    `
+      : '';
+
+  const activeTagPill = state.tagFilter
+    ? `
+      <span class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-semibold border border-indigo-200">
+        #${escapeHtml(state.tagFilter)}
+        <button id="btn-clear-tag" type="button" class="hover:text-indigo-950 cursor-pointer">×</button>
+      </span>
+    `
+    : '';
+
+  let mainContent = '';
+  if (!currentCard) {
+    mainContent = `
+      <div class="flashcard-shell bg-white rounded-3xl border border-slate-200 p-8 flex flex-col items-center justify-center text-center space-y-3">
+        <h2 class="text-lg font-bold text-slate-800">当前筛选下没有匹配卡片</h2>
+        <p class="text-sm text-slate-500">可以清除筛选或切换到「全部」继续练习。</p>
+        <button id="btn-show-all" type="button" class="mt-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 cursor-pointer">
+          查看全部题目
+        </button>
+      </div>
+    `;
+  } else if (state.side === 'front' || !state.evaluation) {
+    mainContent = renderFront(currentCard, filtered.length);
+  } else {
+    mainContent = renderBack(currentCard, state.evaluation, filtered.length);
+  }
+
+  app.innerHTML = `
+    <div class="h-dvh flex flex-col overflow-hidden bg-slate-100/70">
+      <!-- 紧凑顶栏（44px） -->
+      <header class="shrink-0 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
+        <div class="max-w-2xl mx-auto px-3.5 sm:px-5 h-11 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="w-6 h-6 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 text-white font-bold text-xs flex items-center justify-center">声</span>
+            <h1 class="text-sm font-bold text-slate-900 tracking-wide">声忆</h1>
+          </div>
+
+          <div class="flex items-center gap-1.5">
+            <button
+              id="study-time-badge"
+              type="button"
+              title="点击查看累计背诵时长"
+              class="px-2 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition cursor-pointer tabular-nums"
+            >
+              今日 ${formatDurationShort(state.studyTime.todaySeconds)}
+            </button>
+            <button
+              id="btn-open-deck"
+              type="button"
+              class="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+            >
+              题库
+            </button>
+            <button
+              id="btn-open-settings"
+              type="button"
+              class="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+            >
+              设置
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- 极简单行筛选条（横向可滑，不占多行） -->
+      <div class="shrink-0 max-w-2xl w-full mx-auto px-3.5 sm:px-5 pt-2.5 pb-1.5">
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          ${filterButtons}
+          ${chapterSelect}
+          ${activeTagPill}
+        </div>
+      </div>
+
+      <!-- 主闪卡舞台：填满剩余视口高度，一屏看全不下拉 -->
+      <main class="flex-1 min-h-0 max-w-2xl w-full mx-auto px-3.5 sm:px-5 pb-3.5 sm:pb-5 pt-1 flex flex-col">
+        ${mainContent}
+      </main>
+    </div>
+
+    ${renderDeckModal()}
+    ${renderSettingsModal()}
+    ${renderReportModal()}
+
+    ${
+      state.toast
+        ? `<div class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium shadow-lg whitespace-nowrap">
+             ${escapeHtml(state.toast)}
+           </div>`
+        : ''
+    }
+  `;
+
+  bindEvents();
+}
+
+function resetCardInput(): void {
+  state.side = 'front';
+  state.transcript = '';
+  state.evaluation = null;
+}
+
+function deferCurrentCard(): void {
+  const list = getFilteredCards();
+  const card = getCurrentCard();
+  if (!card || list.length <= 1) {
+    showToast('当前队列仅剩这一题啦');
+    return;
+  }
+
+  // 把当前卡片移到 deferredOrder 队尾（若已在队列中则移至最后）
+  state.deferredOrder = state.deferredOrder.filter((id) => id !== card.id);
+  state.deferredOrder.push(card.id);
+
+  // currentIndex 保持原地即可指向原本的下一张卡片；若原本就是最后一张则回卷到 0
+  if (state.currentIndex >= list.length - 1) {
+    state.currentIndex = 0;
+  }
+  resetCardInput();
+  showToast(`已跳过，留到最后一起背（待攻克 ${state.deferredOrder.length} 题）`);
+}
+
+function bindSwipeToDefer(): void {
+  const cardEl = document.getElementById('front-card');
+  if (!cardEl) return;
+
+  const hintEl = document.getElementById('swipe-defer-hint');
+  let startX = 0;
+  let startY = 0;
+  let isTracking = false;
+  let isVerticalUp = false;
+  let deltaY = 0;
+
+  cardEl.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length !== 1) return;
+      const target = e.target as HTMLElement | null;
+      // 不干扰输入框文本滚动/光标拖动与按钮点击
+      if (target && (target.tagName === 'TEXTAREA' || target.closest('button'))) {
+        return;
+      }
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      deltaY = 0;
+      isTracking = true;
+      isVerticalUp = false;
+      cardEl.style.transition = 'none';
+    },
+    { passive: true }
+  );
+
+  cardEl.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!isTracking || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+
+      if (!isVerticalUp) {
+        if (dy < -12 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+          isVerticalUp = true;
+        } else if (Math.abs(dx) > 12 || dy > 12) {
+          isTracking = false;
+          return;
+        } else {
+          return;
+        }
+      }
+
+      if (dy < 0) {
+        e.preventDefault();
+        deltaY = Math.max(dy, -140);
+        const progress = Math.abs(deltaY) / 140;
+        const scale = (1 - progress * 0.03).toFixed(3);
+        cardEl.style.transform = `translateY(${deltaY}px) scale(${scale})`;
+        cardEl.style.opacity = String(Math.max(0.65, 1 - progress * 0.35));
+        if (hintEl) {
+          hintEl.style.opacity = Math.abs(deltaY) > 38 ? '1' : '0';
+        }
+      }
+    },
+    { passive: false }
+  );
+
+  const finishSwipe = () => {
+    if (!isTracking) return;
+    isTracking = false;
+    if (isVerticalUp && deltaY <= -58) {
+      deferCurrentCard();
+      return;
+    }
+    cardEl.style.transition = 'transform 180ms ease, opacity 180ms ease';
+    cardEl.style.transform = '';
+    cardEl.style.opacity = '';
+    if (hintEl) {
+      hintEl.style.opacity = '0';
+    }
+  };
+
+  cardEl.addEventListener('touchend', finishSwipe, { passive: true });
+  cardEl.addEventListener('touchcancel', finishSwipe, { passive: true });
+}
+
+function bindEvents(): void {
+  // 点击背诵时长徽章打开学习成果报告弹窗
+  document.getElementById('study-time-badge')?.addEventListener('click', () => {
+    state.showReportModal = true;
+    render();
+  });
+
+  // 关闭报告弹窗
+  document.getElementById('btn-close-report')?.addEventListener('click', () => {
+    state.showReportModal = false;
+    render();
+  });
+  document.getElementById('modal-report-backdrop')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      state.showReportModal = false;
+      render();
+    }
+  });
+
+  // 报告薄弱题「去攻克」跳转
+  document.querySelectorAll<HTMLButtonElement>('[data-report-jump]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.reportJump);
+      if (!Number.isNaN(idx)) {
+        state.filter = 'all';
+        state.chapterFilter = 'all';
+        state.tagFilter = '';
+        state.currentIndex = idx;
+        state.showReportModal = false;
+        resetCardInput();
+        render();
+      }
+    });
+  });
+
+  // 一键复制今日战报
+  document.getElementById('btn-copy-report')?.addEventListener('click', async () => {
+    const text = buildShareReportText(computeReportStats());
+    const ok = await copyTextSafely(text);
+    showToast(ok ? '已复制今日背诵战报，可直接粘贴分享' : '复制失败，请手动截图分享');
+  });
+
+  // 右滑跳过手势 + 按钮
+  bindSwipeToDefer();
+  document.getElementById('btn-defer-card')?.addEventListener('click', () => {
+    deferCurrentCard();
+  });
+  // 学科筛选切换
+  document.querySelectorAll<HTMLButtonElement>('[data-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.filter ?? 'all';
+      if (next !== state.filter) {
+        state.filter = next;
+        state.chapterFilter = 'all';
+        state.tagFilter = '';
+        state.currentIndex = 0;
+        resetCardInput();
+        render();
+      }
+    });
+  });
+
+  // 单元下拉筛选切换
+  const chapterSelect = document.getElementById('select-chapter') as HTMLSelectElement | null;
+  chapterSelect?.addEventListener('change', () => {
+    state.chapterFilter = chapterSelect.value;
+    state.currentIndex = 0;
+    resetCardInput();
+    render();
+  });
+
+  // 标签筛选点击
+  document.querySelectorAll<HTMLButtonElement>('[data-tag]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tag = btn.dataset.tag ?? '';
+      state.tagFilter = state.tagFilter === tag ? '' : tag;
+      state.currentIndex = 0;
+      resetCardInput();
+      render();
+    });
+  });
+
+  document.getElementById('btn-clear-tag')?.addEventListener('click', () => {
+    state.tagFilter = '';
+    state.currentIndex = 0;
+    resetCardInput();
+    render();
+  });
+
+  // 空状态切换全部
+  document.getElementById('btn-show-all')?.addEventListener('click', () => {
+    state.filter = 'all';
+    state.chapterFilter = 'all';
+    state.tagFilter = '';
+    state.currentIndex = 0;
+    resetCardInput();
+    render();
+  });
+
+  // 文本框输入（输入法语音 / 手动编辑）
+  const textarea = document.getElementById('transcript-input') as HTMLTextAreaElement | null;
+  textarea?.addEventListener('input', () => {
+    const hadText = state.transcript.trim().length > 0;
+    state.transcript = textarea.value;
+    const hasText = state.transcript.trim().length > 0;
+    if (hadText !== hasText) {
+      const btn = document.getElementById('btn-flip-check');
+      if (btn) {
+        btn.textContent = hasText ? '翻卡比对答案' : '翻转查看答案';
+      }
+      // 动态显示/隐藏清空按钮
+      const clearBtn = document.getElementById('btn-clear-text');
+      if (hasText && !clearBtn) {
+        render();
+        const el = document.getElementById('transcript-input') as HTMLTextAreaElement | null;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }
+    }
+  });
+
+  // 清空文本
+  document.getElementById('btn-clear-text')?.addEventListener('click', () => {
+    state.transcript = '';
+    render();
+    (document.getElementById('transcript-input') as HTMLTextAreaElement | null)?.focus();
+  });
+
+  // 翻卡核对
+  document.getElementById('btn-flip-check')?.addEventListener('click', () => {
+    const card = getCurrentCard();
+    if (!card) return;
+    state.evaluation = evaluateCard(state.transcript, card, state.options);
+    state.side = 'back';
+    render();
+  });
+
+  // 上一题 / 下一题
+  document.getElementById('btn-prev-card')?.addEventListener('click', () => {
+    const list = getFilteredCards();
+    if (list.length === 0) return;
+    state.currentIndex = (state.currentIndex - 1 + list.length) % list.length;
+    resetCardInput();
+    render();
+  });
+
+  document.getElementById('btn-next-card')?.addEventListener('click', () => {
+    const list = getFilteredCards();
+    if (list.length === 0) return;
+    state.currentIndex = (state.currentIndex + 1) % list.length;
+    resetCardInput();
+    render();
+  });
+
+  // 人工修正（防误杀）
+  document.querySelectorAll<HTMLButtonElement>('[data-toggle-point]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pointId = btn.dataset.togglePoint;
+      if (!pointId || !state.evaluation) return;
+      state.evaluation = toggleManualOverride(state.evaluation, pointId);
+      render();
+    });
+  });
+
+  // 翻回正面
+  document.getElementById('btn-retry-card')?.addEventListener('click', () => {
+    resetCardInput();
+    render();
+  });
+
+  // 保存复习记录并下一题
+  document.getElementById('btn-save-next')?.addEventListener('click', async () => {
+    const card = getCurrentCard();
+    if (!card || !state.evaluation) return;
+
+    await recordReviewResult(card, state.evaluation);
+    // 若该题之前被跳过留到最后，完成一次复习后移出待攻克队列
+    state.deferredOrder = state.deferredOrder.filter((id) => id !== card.id);
+    await refreshFromDb();
+
+    const list = getFilteredCards();
+    if (list.length > 0) {
+      state.currentIndex = (state.currentIndex + 1) % list.length;
+    } else {
+      state.currentIndex = 0;
+    }
+    resetCardInput();
+    showToast('已记录并切至下一题');
+  });
+
+  // 打开/关闭题库弹窗
+  document.getElementById('btn-open-deck')?.addEventListener('click', () => {
+    state.showDeckModal = true;
+    render();
+  });
+  document.getElementById('btn-close-deck')?.addEventListener('click', () => {
+    state.showDeckModal = false;
+    render();
+  });
+  document.getElementById('modal-deck-backdrop')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      state.showDeckModal = false;
+      render();
+    }
+  });
+
+  // 从题库列表跳转卡片
+  document.querySelectorAll<HTMLButtonElement>('[data-jump-card]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.jumpCard);
+      if (!Number.isNaN(idx)) {
+        state.filter = 'all';
+        state.chapterFilter = 'all';
+        state.tagFilter = '';
+        state.currentIndex = idx;
+        state.showDeckModal = false;
+        resetCardInput();
+        render();
+      }
+    });
+  });
+
+  // 导出 JSON
+  document.getElementById('btn-export-json')?.addEventListener('click', async () => {
+    const payload = await exportAllData();
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `shengyi-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('已导出全部题库与复习日志');
+  });
+
+  // 导入 JSON（合并 / 覆盖）
+  const bindImport = (inputId: string, mode: 'merge' | 'overwrite') => {
+    const input = document.getElementById(inputId) as HTMLInputElement | null;
+    input?.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = await importData(text, mode);
+        await refreshFromDb();
+        state.filter = 'all';
+        state.chapterFilter = 'all';
+        state.tagFilter = '';
+        state.currentIndex = 0;
+        state.showDeckModal = false;
+        resetCardInput();
+        showToast(
+          `${mode === 'overwrite' ? '覆盖' : '合并'}导入成功：${res.cardCount} 张卡片${
+            res.logCount > 0 ? `，${res.logCount} 条日志` : ''
+          }`
+        );
+      } catch (err) {
+        showToast(`导入失败：${err instanceof Error ? err.message : 'JSON 格式错误'}`);
+      } finally {
+        input.value = '';
+      }
+    });
+  };
+  bindImport('input-import-merge', 'merge');
+  bindImport('input-import-overwrite', 'overwrite');
+
+  // 重置内置题库
+  document.getElementById('btn-reset-demo')?.addEventListener('click', async () => {
+    if (!window.confirm('确定清空当前题库与日志，并恢复内置的八上历史/道法完整题库吗？')) return;
+    await resetDemoData();
+    await refreshFromDb();
+    state.filter = 'all';
+    state.chapterFilter = 'all';
+    state.tagFilter = '';
+    state.currentIndex = 0;
+    state.showDeckModal = false;
+    resetCardInput();
+    showToast('已重置为历史/道法完整题库');
+  });
+
+  // 打开/关闭设置弹窗
+  document.getElementById('btn-open-settings')?.addEventListener('click', () => {
+    state.showSettingsModal = true;
+    render();
+  });
+  document.getElementById('btn-close-settings')?.addEventListener('click', () => {
+    state.showSettingsModal = false;
+    render();
+  });
+  document.getElementById('modal-settings-backdrop')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      state.showSettingsModal = false;
+      render();
+    }
+  });
+
+  // 南方口音容错开关
+  const fuzzyLnToggle = document.getElementById('toggle-fuzzy-ln') as HTMLInputElement | null;
+  fuzzyLnToggle?.addEventListener('change', () => {
+    state.options = { ...state.options, fuzzyLN: fuzzyLnToggle.checked };
+    saveOptions(state.options);
+    const card = getCurrentCard();
+    if (state.side === 'back' && card) {
+      state.evaluation = evaluateCard(state.transcript, card, state.options);
+      render();
+    }
+    showToast(fuzzyLnToggle.checked ? '已开启南方口音容错（l/n 不分）' : '已关闭南方口音容错');
+  });
+}
+
+async function refreshFromDb(): Promise<void> {
+  const [cards, logs] = await Promise.all([getAllCards(), getAllReviewLogs()]);
+  state.cards = cards;
+  state.logs = logs;
+}
+
+async function bootstrap(): Promise<void> {
+  try {
+    await ensureSeeded();
+    await refreshFromDb();
+  } catch {
+    // 兼容部分手机浏览器在 file:// 下禁用 IndexedDB 的场景，自动降级为内存模式确保可正常打开
+    state.cards = createDemoCards();
+    state.logs = [];
+  }
+  startStudyTimer();
+  render();
+}
+
+void bootstrap();

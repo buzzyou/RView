@@ -465,7 +465,7 @@ const COVER_DAILY_QUOTES = [
   '每天开口背几句，知识就会像小芽一样悄悄长大。',
   '先种下第一遍的种子，剩下的交给时间和重复。',
   '不怕第一遍卡壳，敢开口背出声就是最好的开始。',
-  '今天也和小鸟一起，把考点一句一句稳稳放进脑海里吧。',
+  '把每个考点种进脑海，慢慢浇灌就会开出满分小红花。',
 ];
 
 function pickEncouragement(list: string[], seed: string): string {
@@ -980,8 +980,8 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
               : ''
           }
           <div class="flex items-center gap-3.5">
-            <!-- 大号手帐插画徽章：让小苗/小花/火苗一眼醒目 -->
-            <div class="shrink-0 w-15 h-15 sm:w-16 sm:h-16 rounded-2xl border-2 border-dashed flex items-center justify-center ${encouragement.badgeBg}">
+            <!-- 大号手帐贴纸徽章：让种子/小苗/小红花/火苗一眼醒目 -->
+            <div class="shrink-0 w-16 h-16 sm:w-20 sm:h-20 rounded-2xl border-2 border-dashed flex items-center justify-center p-1 ${encouragement.badgeBg}">
               <div class="${encouragement.iconAnim}">
                 ${renderStageVisualSvg(encouragement.visual)}
               </div>
@@ -1546,11 +1546,11 @@ function renderJournalCover(): string {
           <span class="text-xs font-semibold text-[#8A735C] tabular-nums">${escapeHtml(dateLabel)}</span>
         </div>
 
-        <!-- 手帐风背书小鸟插画 -->
+        <!-- 手帐风发芽种子封面插画 -->
         <div class="rounded-2xl overflow-hidden border border-[#EAE0CE] bg-[#FDF8EE] shadow-xs">
           <img
-            src="./cover-bird.svg"
-            alt="手帐风背书小鸟"
+            src="./cover-sprout.png"
+            alt="手帐风发芽小种子"
             class="w-full h-auto block"
           />
         </div>
@@ -1558,7 +1558,7 @@ function renderJournalCover(): string {
         <!-- 标题与每日打气语 -->
         <div class="text-center space-y-1.5">
           <h2 class="text-xl sm:text-2xl font-extrabold text-[#4A3B32] tracking-tight">
-            和小鸟一起开口背书吧
+            种下记忆种子，开口背出声
           </h2>
           <p class="text-xs sm:text-sm text-[#7B6552] leading-relaxed">
             ${escapeHtml(quote)}
@@ -1688,7 +1688,7 @@ function render(): void {
             title="查看今日复习手帐封面"
             class="flex items-center gap-2 hover:opacity-85 transition cursor-pointer"
           >
-            <img src="./icon-bird.png" alt="声忆小鸟" class="w-7 h-7 rounded-lg border border-amber-200/80 object-cover" />
+            <img src="./icon-sprout.png" alt="声忆发芽种子" class="w-7 h-7 rounded-lg border border-amber-200/80 object-cover" />
             <h1 class="text-sm font-bold text-slate-900 tracking-wide">声忆</h1>
           </button>
 

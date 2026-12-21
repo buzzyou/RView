@@ -1,5 +1,6 @@
 import './style.css';
 import { createDemoCards } from './data/demoCards';
+import { launchConfetti, playSoundEffect, type SoundEffectType } from './effects/celebration';
 import { evaluateCard, toggleManualOverride } from './engine/matcher';
 import {
   ensureSeeded,
@@ -47,6 +48,12 @@ interface AppState {
   evaluation: CardEvaluation | null;
   options: EngineOptions;
   studyTime: StudyTimeStats;
+  soundEnabled: boolean;
+  showCover: boolean;
+  /** 当前会话连续全对数（用于火苗加热） */
+  streakCount: number;
+  /** 本次会话中已尝试过、点回正面重背的卡片（用于触发“逆袭开花”彩蛋） */
+  retriedCardIds: string[];
   showDeckModal: boolean;
   showSettingsModal: boolean;
   showReportModal: boolean;
@@ -54,7 +61,43 @@ interface AppState {
 }
 
 const SETTINGS_KEY = 'rview_engine_options_v1';
+const SOUND_KEY = 'rview_sound_enabled_v1';
+const COVER_SEEN_KEY = 'rview_cover_seen_date_v1';
 const SUBJECT_ORDER = ['历史', '道法'];
+
+function loadSoundEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(SOUND_KEY);
+    if (raw !== null) return raw === 'true';
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+function saveSoundEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(SOUND_KEY, String(enabled));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function shouldShowDailyCover(): boolean {
+  try {
+    return localStorage.getItem(COVER_SEEN_KEY) !== getLocalDateKey();
+  } catch {
+    return true;
+  }
+}
+
+function markCoverSeenToday(): void {
+  try {
+    localStorage.setItem(COVER_SEEN_KEY, getLocalDateKey());
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function getSubjectBadgeStyle(subject: string): string {
   switch (subject) {
@@ -102,6 +145,10 @@ const state: AppState = {
   evaluation: null,
   options: loadOptions(),
   studyTime: loadStudyTime(),
+  soundEnabled: loadSoundEnabled(),
+  showCover: shouldShowDailyCover(),
+  streakCount: 0,
+  retriedCardIds: [],
   showDeckModal: false,
   showSettingsModal: false,
   showReportModal: false,
@@ -377,23 +424,47 @@ function renderCardTags(tags?: string[]): string {
   `;
 }
 
-const ZERO_SCORE_ENCOURAGEMENTS = [
-  '敢开口试背就已经很棒了！陌生题本来就要先“认个脸”，看看下面的关键词，下一遍一定能拿下。',
-  '没关系，万事开头难！这一遍就当热身，先记住其中 1 个最短的关键词你就已经赢了。',
-  '卡壳说明正好挖出了提分点！先回忆再看答案，记忆效果比干看书强两倍，继续加油。',
-  '愿意动脑去想就是在长记忆啦！别气馁，扫一眼采分点，趁热再试一遍肯定不一样。',
+const SEED_ZERO_ENCOURAGEMENTS = [
+  '敢开口第一遍就已经赢了！记忆种子已经入土发芽，扫一眼下面关键词，趁热再背一遍就能抽枝长叶~',
+  '种下第一颗种子啦！陌生题本来就要先“认个脸”，记住其中 1 个最短的关键词就稳稳起步了。',
+  '开口试背是在给大脑埋记忆钩子，比干看书强两倍！趁热再背一遍，小芽立刻长大。',
 ];
 
-const PARTIAL_SCORE_ENCOURAGEMENTS = [
-  '已经抓住了关键采分点，离全对只差临门一脚！',
-  '思路很对！把漏掉的那一小块补上，这题就稳稳拿下了。',
-  '进步看得见！已经记住了核心内容，再瞄一眼漏词就完美了。',
+const SEED_PARTIAL_ENCOURAGEMENTS = [
+  '已经抓住了核心采分点，小苗长出新叶啦！把淡黄色那块补上就能满分开花~',
+  '思路很对！再瞄一眼漏掉的那一小块，离第一次背熟只差临门一脚！',
+  '进步肉眼可见！已经记住大半要点，趁热补齐马上开花结果。',
 ];
 
-const PERFECT_SCORE_ENCOURAGEMENTS = [
-  '太稳了！全部采分点精准命中，这题已经牢牢刻进脑子里了！',
-  '满分通关！表达清晰又准确，继续保持这个节奏！',
-  '漂亮！关键得分点一个没漏，给自己点个赞！',
+const SEED_BLOOM_ENCOURAGEMENTS = [
+  '太稳了！全部采分点精准命中，这题从种子正式开花背熟，顺便点燃今日火苗！',
+  '满分开花！表达清晰又准确，这颗记忆种子已经稳稳扎根啦！',
+  '漂亮！关键得分点一个没漏，给自己盖个小红章，继续保持这个节奏！',
+];
+
+const FLAME_ZERO_ENCOURAGEMENTS = [
+  '正常遗忘曲线啦！这题以前背熟过，大脑里其实留着底火，扫一眼关键词，趁热再背一遍马上重新烧旺！',
+  '忘掉一点点很正常，正好趁现在重新引火！再开口背一遍，比第一次背牢得快得多。',
+];
+
+const FLAME_PARTIAL_ENCOURAGEMENTS = [
+  '还记得核心思路！给小火苗添把柴，把淡黄色那块补上立刻重新烧旺！',
+  '底子还在呢！只差一小块要点没完全想起，瞄一眼再背一遍就能把火苗拉满~',
+];
+
+const FLAME_PERFECT_ENCOURAGEMENTS = [
+  '复习保温成功！记忆牢度再升一级，考场遇到这题稳稳拿满分！',
+  '火力稳稳在线！隔了这么久依然一字不漏，这题已经刻进长期记忆啦！',
+  '太丝滑了！复习一遍直接把火苗烧得更旺，继续保持连胜手感！',
+];
+
+const PERFECT_STAMPS = ['满分拿下', '一字不差', '考场稳过', '已背熟'];
+
+const COVER_DAILY_QUOTES = [
+  '每天开口背几句，知识就会像小芽一样悄悄长大。',
+  '先种下第一遍的种子，剩下的交给时间和重复。',
+  '不怕第一遍卡壳，敢开口背出声就是最好的开始。',
+  '今天也和小鸟一起，把考点一句一句稳稳放进脑海里吧。',
 ];
 
 function pickEncouragement(list: string[], seed: string): string {
@@ -404,38 +475,210 @@ function pickEncouragement(list: string[], seed: string): string {
   return list[hash % list.length];
 }
 
+/** 判断该题是否曾经完整背熟过（决定走“种子成长”还是“火苗复习”） */
+function isCardPreviouslyMastered(card: Card): boolean {
+  if ((card.interval_step ?? 0) > 0) return true;
+  return state.logs.some(
+    (log) => log.card_id === card.id && log.score_rate >= 1 && !log.trap_triggered
+  );
+}
+
+interface BackEncouragementView {
+  mode: 'seed' | 'flame';
+  icon: string;
+  iconAnim: string;
+  title: string;
+  tone: string;
+  titleTone: string;
+  text: string;
+  stamp?: string;
+  streakBadge?: string;
+  isPerfect: boolean;
+  isComeback: boolean;
+  isDirectPeek: boolean;
+  sound: SoundEffectType;
+  confetti?: 'normal' | 'super';
+}
+
 function getBackEncouragement(
   card: Card,
   hasTranscript: boolean,
   hitCount: number,
   totalCount: number,
   trapCount: number
-): { title: string; tone: string; titleTone: string; text: string } | null {
-  if (!hasTranscript && hitCount === 0) return null;
+): BackEncouragementView {
+  const masteredBefore = isCardPreviouslyMastered(card);
+  const isPerfect = hitCount === totalCount && trapCount === 0;
+  const isComeback = isPerfect && state.retriedCardIds.includes(card.id);
+  const seed = `${card.id}-${state.logs.length}-${hitCount}-${state.streakCount}`;
+  const trapHint = trapCount > 0 ? ' 🛡️ 顺手排掉一颗考场易混雷，考试不踩坑！' : '';
 
-  const seed = `${card.id}-${state.logs.length}-${hitCount}`;
-  if (hitCount === totalCount && trapCount === 0) {
+  // 1. 没开口直接翻卡看答案（未输入口述且未手动标对）
+  if (!hasTranscript && hitCount === 0) {
+    if (!masteredBefore) {
+      return {
+        mode: 'seed',
+        icon: '🌰',
+        iconAnim: 'anim-sprout-pop',
+        title: '领到一颗「记忆种子」',
+        tone: 'bg-amber-50/90 border-2 border-amber-300/90 text-amber-950 shadow-xs',
+        titleTone: 'text-amber-800',
+        text: '先看一眼标准要点！点下方翻回去开口背出第一遍，就能把这颗种子种进土里发芽~',
+        isPerfect: false,
+        isComeback: false,
+        isDirectPeek: true,
+        sound: 'seed',
+      };
+    }
     return {
-      title: '太棒了，全对通关！',
-      tone: 'bg-emerald-50 border-2 border-emerald-300 text-emerald-900 shadow-xs',
-      titleTone: 'text-emerald-700',
-      text: pickEncouragement(PERFECT_SCORE_ENCOURAGEMENTS, seed),
+      mode: 'flame',
+      icon: '✨',
+      iconAnim: 'anim-sprout-pop',
+      title: '唤醒记忆余温',
+      tone: 'bg-orange-50/90 border-2 border-orange-200 text-orange-950 shadow-xs',
+      titleTone: 'text-orange-800',
+      text: '这题之前已经背熟过啦！正常遗忘曲线而已，扫一眼要点，翻回去开口背一遍马上重新点亮火苗 🔥',
+      isPerfect: false,
+      isComeback: false,
+      isDirectPeek: true,
+      sound: 'seed',
     };
   }
+
+  // 2. 全对通关（100% 且无雷区）
+  if (isPerfect) {
+    const nextStreak = state.streakCount;
+    const stamp = pickEncouragement(PERFECT_STAMPS, seed);
+    const flameIcons = nextStreak >= 5 ? '🔥🔥🔥' : nextStreak >= 2 ? '🔥🔥' : '🔥';
+    const streakBadge =
+      nextStreak >= 5
+        ? `${flameIcons} ${nextStreak} 连胜 · 火力全开`
+        : nextStreak >= 2
+        ? `${flameIcons} ${nextStreak} 连胜 · 持续加热`
+        : '🔥 今日火苗已点燃';
+
+    if (!masteredBefore) {
+      return {
+        mode: 'seed',
+        icon: isComeback ? '⚡🌸' : '🌸',
+        iconAnim: 'anim-sprout-pop',
+        title: isComeback ? '逆袭开花！全对通关！' : '满分开花！这题背熟啦！',
+        tone:
+          nextStreak >= 5
+            ? 'bg-gradient-to-br from-emerald-50 to-amber-50 border-2 border-amber-300 text-emerald-950 streak-glow'
+            : 'bg-emerald-50 border-2 border-emerald-300 text-emerald-950 shadow-xs',
+        titleTone: 'text-emerald-800',
+        text: isComeback
+          ? '刚刚还在种种子，转眼就全对开花！趁热再背一遍的效果太棒了！'
+          : pickEncouragement(SEED_BLOOM_ENCOURAGEMENTS, seed),
+        stamp,
+        streakBadge,
+        isPerfect: true,
+        isComeback,
+        isDirectPeek: false,
+        sound: isComeback || nextStreak >= 3 ? 'flame' : 'bloom',
+        confetti: isComeback || nextStreak >= 3 ? 'super' : 'normal',
+      };
+    }
+
+    return {
+      mode: 'flame',
+      icon: flameIcons,
+      iconAnim: 'anim-flame-flicker',
+      title: isComeback
+        ? '⚡ 复热成功！完美拿回！'
+        : nextStreak >= 3
+        ? `${nextStreak} 连胜！记忆火苗越烧越旺！`
+        : '复习加热成功！记忆更牢了！',
+      tone:
+        nextStreak >= 5
+          ? 'bg-gradient-to-br from-orange-50 via-amber-50 to-emerald-50 border-2 border-amber-400 text-amber-950 streak-glow'
+          : 'bg-gradient-to-br from-emerald-50 to-amber-50/70 border-2 border-emerald-300 text-emerald-950 shadow-xs',
+      titleTone: 'text-emerald-800',
+      text: pickEncouragement(FLAME_PERFECT_ENCOURAGEMENTS, seed),
+      stamp,
+      streakBadge,
+      isPerfect: true,
+      isComeback,
+      isDirectPeek: false,
+      sound: 'flame',
+      confetti: isComeback || nextStreak >= 3 ? 'super' : 'normal',
+    };
+  }
+
+  // 3. 开口试背但 0 分
   if (hitCount === 0) {
+    if (!masteredBefore) {
+      return {
+        mode: 'seed',
+        icon: '🌱',
+        iconAnim: 'anim-sprout-pop',
+        title: '种子入土发芽啦！',
+        tone: 'bg-amber-50 border-2 border-amber-300 text-amber-950 shadow-xs',
+        titleTone: 'text-amber-800',
+        text: `${pickEncouragement(SEED_ZERO_ENCOURAGEMENTS, seed)}${trapHint}`,
+        isPerfect: false,
+        isComeback: false,
+        isDirectPeek: false,
+        sound: 'seed',
+      };
+    }
     return {
-      title: '敢开口试背，已经迈出最难的一步！',
-      tone: 'bg-amber-50 border-2 border-amber-300 text-amber-950 shadow-xs',
-      titleTone: 'text-amber-700',
-      text: pickEncouragement(ZERO_SCORE_ENCOURAGEMENTS, seed),
+      mode: 'flame',
+      icon: '✨',
+      iconAnim: 'anim-sprout-pop',
+      title: '余温尚在，重新引火！',
+      tone: 'bg-orange-50 border-2 border-orange-300 text-orange-950 shadow-xs',
+      titleTone: 'text-orange-800',
+      text: `${pickEncouragement(FLAME_ZERO_ENCOURAGEMENTS, seed)}${trapHint}`,
+      isPerfect: false,
+      isComeback: false,
+      isDirectPeek: false,
+      sound: 'seed',
     };
   }
+
+  // 4. 部分命中（背出一部分）
+  const ratio = totalCount > 0 ? hitCount / totalCount : 0;
+  if (!masteredBefore) {
+    const isBud = ratio >= 0.6 && trapCount === 0;
+    return {
+      mode: 'seed',
+      icon: isBud ? '🌷' : '🌿',
+      iconAnim: 'anim-sprout-pop',
+      title: isBud
+        ? `含苞待放！已背对 ${hitCount}/${totalCount} 个要点`
+        : `抽枝长叶啦！已背对 ${hitCount}/${totalCount} 个要点`,
+      tone: 'bg-amber-50 border-2 border-amber-300 text-amber-950 shadow-xs',
+      titleTone: 'text-amber-800',
+      text: `${pickEncouragement(SEED_PARTIAL_ENCOURAGEMENTS, seed)}${trapHint}`,
+      isPerfect: false,
+      isComeback: false,
+      isDirectPeek: false,
+      sound: 'leaf',
+    };
+  }
+
   return {
-    title: `真不错，已经背对 ${hitCount}/${totalCount} 个要点！`,
-    tone: 'bg-amber-50 border-2 border-amber-300 text-amber-950 shadow-xs',
-    titleTone: 'text-amber-700',
-    text: pickEncouragement(PARTIAL_SCORE_ENCOURAGEMENTS, seed),
+    mode: 'flame',
+    icon: '🕯️',
+    iconAnim: 'anim-flame-flicker',
+    title: `给小火苗添把柴！已记起 ${hitCount}/${totalCount} 个要点`,
+    tone: 'bg-orange-50 border-2 border-orange-300 text-orange-950 shadow-xs',
+    titleTone: 'text-orange-800',
+    text: `${pickEncouragement(FLAME_PARTIAL_ENCOURAGEMENTS, seed)}${trapHint}`,
+    isPerfect: false,
+    isComeback: false,
+    isDirectPeek: false,
+    sound: 'leaf',
   };
+}
+
+function triggerBackFeedbackEffects(view: BackEncouragementView): void {
+  playSoundEffect(view.sound, state.soundEnabled);
+  if (view.confetti) {
+    launchConfetti(view.confetti);
+  }
 }
 
 function renderFront(card: Card, listLength: number): string {
@@ -713,18 +956,33 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
 
       <!-- 采分点对照区（内部可滚动，保证按钮始终触手可及） -->
       <div class="flex-1 overflow-y-auto px-4 sm:px-6 py-3.5 space-y-2.5">
-        ${
-          encouragement
-            ? `<div class="rounded-2xl px-4 py-3.5 space-y-1 ${encouragement.tone}">
-                 <div class="text-sm sm:text-base font-extrabold ${encouragement.titleTone}">${escapeHtml(
-                   encouragement.title
-                 )}</div>
-                 <p class="text-xs sm:text-sm font-medium leading-relaxed opacity-90">${escapeHtml(
-                   encouragement.text
-                 )}</p>
-               </div>`
-            : ''
-        }
+        <div class="relative overflow-hidden rounded-2xl px-4 py-3.5 space-y-1.5 ${encouragement.tone}">
+          ${
+            encouragement.stamp
+              ? `<div class="anim-stamp-slam pointer-events-none select-none absolute right-3 top-2.5 px-2 py-0.5 rounded-lg border-2 border-rose-500/80 text-rose-600/90 text-[11px] font-black tracking-wider bg-white/75">
+                   ${escapeHtml(encouragement.stamp)}
+                 </div>`
+              : ''
+          }
+          <div class="flex items-center gap-2 pr-16">
+            <span class="text-xl leading-none ${encouragement.iconAnim}">${encouragement.icon}</span>
+            <div class="text-sm sm:text-base font-extrabold ${encouragement.titleTone}">${escapeHtml(
+              encouragement.title
+            )}</div>
+          </div>
+          <p class="text-xs sm:text-sm font-medium leading-relaxed opacity-90">${escapeHtml(
+            encouragement.text
+          )}</p>
+          ${
+            encouragement.streakBadge
+              ? `<div class="pt-0.5">
+                   <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/80 text-orange-700 border border-orange-200/90">
+                     ${escapeHtml(encouragement.streakBadge)}
+                   </span>
+                 </div>`
+              : ''
+          }
+        </div>
         ${pointsHtml}
       </div>
 
@@ -733,9 +991,21 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
         <button
           id="btn-retry-card"
           type="button"
-          class="px-4 py-3 rounded-2xl font-semibold text-sm border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 transition cursor-pointer shrink-0"
+          class="px-4 py-3 rounded-2xl font-semibold text-sm transition cursor-pointer shrink-0 ${
+            encouragement.isDirectPeek
+              ? 'bg-amber-500 text-white hover:bg-amber-600 shadow-xs'
+              : 'border border-slate-300 text-slate-700 bg-white hover:bg-slate-50'
+          }"
         >
-          ${hitCount === totalCount && trapCount === 0 ? '翻回正面' : '趁热再背一遍'}
+          ${
+            encouragement.isDirectPeek
+              ? encouragement.mode === 'seed'
+                ? '🌰 去种下第一遍'
+                : '🔥 去重新点亮'
+              : hitCount === totalCount && trapCount === 0
+              ? '翻回正面'
+              : '趁热再背一遍'
+          }
         </button>
         <button
           id="btn-save-next"
@@ -1157,11 +1427,26 @@ function renderSettingsModal(): string {
     <div id="modal-settings-backdrop" class="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
       <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md overflow-hidden">
         <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-          <h3 class="text-base font-bold text-slate-900">比对引擎设置</h3>
+          <h3 class="text-base font-bold text-slate-900">比对与伴学设置</h3>
           <button id="btn-close-settings" type="button" class="text-xs text-slate-500 hover:text-slate-800 px-2.5 py-1 rounded-lg hover:bg-slate-100 cursor-pointer">关闭</button>
         </div>
         <div class="p-5 space-y-4">
           <label class="flex items-start justify-between gap-4 cursor-pointer">
+            <div>
+              <div class="text-sm font-semibold text-slate-800">鼓励微音效（撒花 / 盖章 / 发芽轻音）</div>
+              <p class="text-xs text-slate-500 mt-0.5">
+                默认开启。翻卡发芽、长叶或全对撒花时播放柔和的提示音，随时可静音。
+              </p>
+            </div>
+            <input
+              id="toggle-sound-enabled"
+              type="checkbox"
+              ${state.soundEnabled ? 'checked' : ''}
+              class="mt-1 w-5 h-5 accent-indigo-600 rounded cursor-pointer"
+            />
+          </label>
+
+          <label class="flex items-start justify-between gap-4 cursor-pointer pt-2 border-t border-slate-100">
             <div>
               <div class="text-sm font-semibold text-slate-800">南方口音容错（l / n 不分）</div>
               <p class="text-xs text-slate-500 mt-0.5">
@@ -1184,6 +1469,79 @@ function renderSettingsModal(): string {
             <div>• 雷区词口误自纠（先错后改自动解除拦截）</div>
           </div>
         </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderJournalCover(): string {
+  if (!state.showCover) return '';
+
+  const now = new Date();
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const dateLabel = `${now.getMonth() + 1}月${now.getDate()}日 · ${weekdays[now.getDay()]}`;
+  const dueCount = state.cards.filter((c) => c.next_review_at <= Date.now()).length;
+  const masteredCount = state.cards.filter((c) => isCardPreviouslyMastered(c)).length;
+  const todayKey = getLocalDateKey(now);
+  const todayAttempts = state.logs.filter(
+    (log) => getLocalDateKey(new Date(log.timestamp)) === todayKey
+  ).length;
+  const quote = pickEncouragement(COVER_DAILY_QUOTES, todayKey);
+
+  return `
+    <div id="journal-cover-overlay" class="fixed inset-0 z-50 journal-paper flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
+      <div class="relative w-full max-w-md bg-[#FFFDF7] rounded-3xl border-2 border-[#E4D5BE] shadow-xl p-5 sm:p-7 space-y-5">
+        <!-- 顶部日期手帐贴纸 -->
+        <div class="flex items-center justify-between gap-2">
+          <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-[#EDF5EE] text-[#3F7847] border border-[#C6DFC8]">
+            🌱 声忆复习手帐
+          </span>
+          <span class="text-xs font-semibold text-[#8A735C] tabular-nums">${escapeHtml(dateLabel)}</span>
+        </div>
+
+        <!-- 手帐风背书小鸟插画 -->
+        <div class="rounded-2xl overflow-hidden border border-[#EAE0CE] bg-[#FDF8EE] shadow-xs">
+          <img
+            src="./cover-bird.svg"
+            alt="手帐风背书小鸟"
+            class="w-full h-auto block"
+          />
+        </div>
+
+        <!-- 标题与每日打气语 -->
+        <div class="text-center space-y-1.5">
+          <h2 class="text-xl sm:text-2xl font-extrabold text-[#4A3B32] tracking-tight">
+            和小鸟一起开口背书吧
+          </h2>
+          <p class="text-xs sm:text-sm text-[#7B6552] leading-relaxed">
+            ${escapeHtml(quote)}
+          </p>
+        </div>
+
+        <!-- 3 个轻量手帐状态小贴纸 -->
+        <div class="grid grid-cols-3 gap-2 text-center">
+          <div class="rounded-2xl bg-[#FFF6E5] border border-[#F0D9B5] py-2.5 px-2">
+            <div class="text-[11px] font-medium text-[#9A6F3A]">待复习</div>
+            <div class="text-lg font-extrabold text-[#5E4122] tabular-nums">${dueCount}</div>
+          </div>
+          <div class="rounded-2xl bg-[#EEF7EF] border border-[#C9E2CC] py-2.5 px-2">
+            <div class="text-[11px] font-medium text-[#4A7D51]">已开花</div>
+            <div class="text-lg font-extrabold text-[#2F5935] tabular-nums">${masteredCount}</div>
+          </div>
+          <div class="rounded-2xl bg-[#F4F2FF] border border-[#DDD6FE] py-2.5 px-2">
+            <div class="text-[11px] font-medium text-[#6356A8]">今日已背</div>
+            <div class="text-lg font-extrabold text-[#3E3278] tabular-nums">${todayAttempts}</div>
+          </div>
+        </div>
+
+        <!-- 开始背诵主按钮 -->
+        <button
+          id="btn-enter-study"
+          type="button"
+          class="w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-[#4F46E5] text-white hover:bg-[#4338CA] active:scale-[0.99] shadow-md shadow-indigo-200 transition cursor-pointer"
+        >
+          ${todayAttempts === 0 ? '🌱 开启今日第一遍背诵' : '🔥 继续今天的背诵'}
+        </button>
       </div>
     </div>
   `;
@@ -1277,12 +1635,27 @@ function render(): void {
       <!-- 紧凑顶栏（44px） -->
       <header class="shrink-0 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
         <div class="max-w-2xl mx-auto px-3.5 sm:px-5 h-11 flex items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
-            <span class="w-6 h-6 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 text-white font-bold text-xs flex items-center justify-center">声</span>
+          <button
+            id="btn-open-cover"
+            type="button"
+            title="查看今日复习手帐封面"
+            class="flex items-center gap-2 hover:opacity-85 transition cursor-pointer"
+          >
+            <img src="./icon-bird.png" alt="声忆小鸟" class="w-7 h-7 rounded-lg border border-amber-200/80 object-cover" />
             <h1 class="text-sm font-bold text-slate-900 tracking-wide">声忆</h1>
-          </div>
+          </button>
 
           <div class="flex items-center gap-1.5">
+            ${
+              state.streakCount > 0
+                ? `<span
+                     title="当前连续全对火苗"
+                     class="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-orange-50 text-orange-700 border border-orange-200 tabular-nums"
+                   >
+                     <span class="anim-flame-flicker">🔥</span>${state.streakCount}
+                   </span>`
+                : ''
+            }
             <button
               id="study-time-badge"
               type="button"
@@ -1326,6 +1699,7 @@ function render(): void {
       </main>
     </div>
 
+    ${renderJournalCover()}
     ${renderDeckModal()}
     ${renderSettingsModal()}
     ${renderReportModal()}
@@ -1557,6 +1931,18 @@ function bindSwipeToDefer(): void {
 }
 
 function bindEvents(): void {
+  // 手帐封面：开始背诵 / 顶栏小鸟随时重开封面
+  document.getElementById('btn-enter-study')?.addEventListener('click', () => {
+    markCoverSeenToday();
+    state.showCover = false;
+    playSoundEffect('seed', state.soundEnabled);
+    render();
+  });
+  document.getElementById('btn-open-cover')?.addEventListener('click', () => {
+    state.showCover = true;
+    render();
+  });
+
   // Toast 内嵌快捷操作（如「撤回」）
   document.getElementById('btn-toast-action')?.addEventListener('click', () => {
     const fn = state.toast?.onAction;
@@ -1700,15 +2086,34 @@ function bindEvents(): void {
     (document.getElementById('transcript-input') as HTMLTextAreaElement | null)?.focus();
   });
 
-  // 翻卡核对（3D 实体翻转）
+  // 翻卡核对（3D 实体翻转 + 种子/火苗鼓励动效与微音效）
   document.getElementById('btn-flip-check')?.addEventListener('click', () => {
     const card = getCurrentCard();
     if (!card) return;
     animateFlipOut('front-card', 'forward', () => {
-      state.evaluation = evaluateCard(state.transcript, card, state.options);
+      const evalRes = evaluateCard(state.transcript, card, state.options);
+      state.evaluation = evalRes;
       state.side = 'back';
       state.enterAnim = 'anim-flip-in-forward';
+
+      const hasTranscript = evalRes.raw_transcript.trim().length > 0;
+      const hitCount = evalRes.point_results.filter(
+        (p) => p.status === 'HIT' || p.status === 'MANUAL_HIT'
+      ).length;
+      const totalCount = evalRes.point_results.length;
+      const trapCount = evalRes.point_results.filter((p) => p.status === 'TRAP').length;
+      const isPerfect = hitCount === totalCount && trapCount === 0;
+
+      if (isPerfect) {
+        state.streakCount += 1;
+      } else if (hasTranscript) {
+        // 中途未全对时静默收起火苗，不给挫败提示
+        state.streakCount = 0;
+      }
+
+      const feedback = getBackEncouragement(card, hasTranscript, hitCount, totalCount, trapCount);
       render();
+      triggerBackFeedbackEffects(feedback);
     });
   });
 
@@ -1735,22 +2140,60 @@ function bindEvents(): void {
     });
   });
 
-  // 人工修正（防误杀）
+  // 人工修正（防误杀）：若修正后达成 100% 全对，同步触发撒花与火苗庆祝
   document.querySelectorAll<HTMLButtonElement>('[data-toggle-point]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const pointId = btn.dataset.togglePoint;
-      if (!pointId || !state.evaluation) return;
-      state.evaluation = toggleManualOverride(state.evaluation, pointId);
+      const card = getCurrentCard();
+      if (!pointId || !state.evaluation || !card) return;
+
+      const wasPerfect =
+        state.evaluation.point_results.every(
+          (p) => p.status === 'HIT' || p.status === 'MANUAL_HIT'
+        );
+
+      const nextEval = toggleManualOverride(state.evaluation, pointId);
+      state.evaluation = nextEval;
+
+      const hitCount = nextEval.point_results.filter(
+        (p) => p.status === 'HIT' || p.status === 'MANUAL_HIT'
+      ).length;
+      const totalCount = nextEval.point_results.length;
+      const trapCount = nextEval.point_results.filter((p) => p.status === 'TRAP').length;
+      const isNowPerfect = hitCount === totalCount && trapCount === 0;
+
+      if (!wasPerfect && isNowPerfect) {
+        state.streakCount += 1;
+        const feedback = getBackEncouragement(
+          card,
+          nextEval.raw_transcript.trim().length > 0,
+          hitCount,
+          totalCount,
+          trapCount
+        );
+        render();
+        triggerBackFeedbackEffects(feedback);
+        return;
+      }
       render();
     });
   });
 
-  // 翻回正面（3D 实体回翻）
+  // 翻回正面（3D 实体回翻；记录重背状态以支持“逆袭开花”彩蛋）
   document.getElementById('btn-retry-card')?.addEventListener('click', () => {
+    const card = getCurrentCard();
+    const shouldFocusInput =
+      state.evaluation !== null && state.evaluation.raw_transcript.trim().length === 0;
+    if (card && !state.retriedCardIds.includes(card.id)) {
+      state.retriedCardIds.push(card.id);
+    }
     animateFlipOut('back-card', 'back', () => {
       resetCardInput();
       state.enterAnim = 'anim-flip-in-back';
       render();
+      if (shouldFocusInput) {
+        (document.getElementById('transcript-input') as HTMLTextAreaElement | null)?.focus();
+      }
     });
   });
 
@@ -1762,6 +2205,7 @@ function bindEvents(): void {
     await recordReviewResult(card, state.evaluation);
     // 若该题之前被跳过留到最后，完成一次复习后移出待攻克队列
     state.deferredOrder = state.deferredOrder.filter((id) => id !== card.id);
+    state.retriedCardIds = state.retriedCardIds.filter((id) => id !== card.id);
     await refreshFromDb();
 
     animateCardFlyOut(document.getElementById('back-card'), 'up', () => {
@@ -1881,6 +2325,17 @@ function bindEvents(): void {
       state.showSettingsModal = false;
       render();
     }
+  });
+
+  // 鼓励微音效开关
+  const soundToggle = document.getElementById('toggle-sound-enabled') as HTMLInputElement | null;
+  soundToggle?.addEventListener('change', () => {
+    state.soundEnabled = soundToggle.checked;
+    saveSoundEnabled(state.soundEnabled);
+    if (state.soundEnabled) {
+      playSoundEffect('leaf', true);
+    }
+    showToast(state.soundEnabled ? '已开启鼓励微音效' : '已静音鼓励微音效');
   });
 
   // 南方口音容错开关

@@ -1,0 +1,22 @@
+{
+  "name": "声忆 · 开口背诵闪卡",
+  "short_name": "声忆",
+  "description": "初中历史 / 道法主动口述背诵闪卡，手帐风伴学小鸟陪你从种下记忆种子到火苗巩固。",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#FDF8EE",
+  "theme_color": "#FDF8EE",
+  "icons": [
+    {
+      "src": "./icon-bird.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

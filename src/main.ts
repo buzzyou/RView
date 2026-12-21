@@ -1,6 +1,7 @@
 import './style.css';
 import { createDemoCards } from './data/demoCards';
 import { launchConfetti, playSoundEffect, type SoundEffectType } from './effects/celebration';
+import { renderStageVisualSvg, type StageVisualKind } from './effects/stageIcons';
 import { evaluateCard, toggleManualOverride } from './engine/matcher';
 import {
   ensureSeeded,
@@ -485,7 +486,9 @@ function isCardPreviouslyMastered(card: Card): boolean {
 
 interface BackEncouragementView {
   mode: 'seed' | 'flame';
-  icon: string;
+  visual: StageVisualKind;
+  badgeBg: string;
+  seedStageStep?: 1 | 2 | 3;
   iconAnim: string;
   title: string;
   tone: string;
@@ -518,7 +521,9 @@ function getBackEncouragement(
     if (!masteredBefore) {
       return {
         mode: 'seed',
-        icon: '🌰',
+        visual: 'seed',
+        badgeBg: 'bg-[#FFFDF7] border-amber-300',
+        seedStageStep: 1,
         iconAnim: 'anim-sprout-pop',
         title: '领到一颗「记忆种子」',
         tone: 'bg-amber-50/90 border-2 border-amber-300/90 text-amber-950 shadow-xs',
@@ -532,7 +537,8 @@ function getBackEncouragement(
     }
     return {
       mode: 'flame',
-      icon: '✨',
+      visual: 'ember',
+      badgeBg: 'bg-[#FFFDF7] border-orange-200',
       iconAnim: 'anim-sprout-pop',
       title: '唤醒记忆余温',
       tone: 'bg-orange-50/90 border-2 border-orange-200 text-orange-950 shadow-xs',
@@ -560,13 +566,15 @@ function getBackEncouragement(
     if (!masteredBefore) {
       return {
         mode: 'seed',
-        icon: isComeback ? '⚡🌸' : '🌸',
+        visual: 'bloom',
+        badgeBg: 'bg-white border-pink-300 shadow-xs',
+        seedStageStep: 3,
         iconAnim: 'anim-sprout-pop',
-        title: isComeback ? '逆袭开花！全对通关！' : '满分开花！这题背熟啦！',
+        title: isComeback ? '⚡ 逆袭开花！全对通关！' : '满分开花！这题背熟啦！',
         tone:
           nextStreak >= 5
-            ? 'bg-gradient-to-br from-emerald-50 to-amber-50 border-2 border-amber-300 text-emerald-950 streak-glow'
-            : 'bg-emerald-50 border-2 border-emerald-300 text-emerald-950 shadow-xs',
+            ? 'bg-gradient-to-br from-emerald-50 via-pink-50/40 to-amber-50 border-2 border-amber-300 text-emerald-950 streak-glow'
+            : 'bg-gradient-to-br from-emerald-50 to-pink-50/45 border-2 border-emerald-300 text-emerald-950 shadow-xs',
         titleTone: 'text-emerald-800',
         text: isComeback
           ? '刚刚还在种种子，转眼就全对开花！趁热再背一遍的效果太棒了！'
@@ -583,7 +591,8 @@ function getBackEncouragement(
 
     return {
       mode: 'flame',
-      icon: flameIcons,
+      visual: nextStreak >= 3 ? 'flame_hot' : 'flame',
+      badgeBg: 'bg-white border-orange-300 shadow-xs',
       iconAnim: 'anim-flame-flicker',
       title: isComeback
         ? '⚡ 复热成功！完美拿回！'
@@ -611,7 +620,9 @@ function getBackEncouragement(
     if (!masteredBefore) {
       return {
         mode: 'seed',
-        icon: '🌱',
+        visual: 'sprout',
+        badgeBg: 'bg-white border-emerald-300',
+        seedStageStep: 2,
         iconAnim: 'anim-sprout-pop',
         title: '种子入土发芽啦！',
         tone: 'bg-amber-50 border-2 border-amber-300 text-amber-950 shadow-xs',
@@ -625,7 +636,8 @@ function getBackEncouragement(
     }
     return {
       mode: 'flame',
-      icon: '✨',
+      visual: 'ember',
+      badgeBg: 'bg-white border-orange-300',
       iconAnim: 'anim-sprout-pop',
       title: '余温尚在，重新引火！',
       tone: 'bg-orange-50 border-2 border-orange-300 text-orange-950 shadow-xs',
@@ -644,7 +656,9 @@ function getBackEncouragement(
     const isBud = ratio >= 0.6 && trapCount === 0;
     return {
       mode: 'seed',
-      icon: isBud ? '🌷' : '🌿',
+      visual: isBud ? 'bud' : 'leaf',
+      badgeBg: isBud ? 'bg-white border-rose-200' : 'bg-white border-emerald-300',
+      seedStageStep: 2,
       iconAnim: 'anim-sprout-pop',
       title: isBud
         ? `含苞待放！已背对 ${hitCount}/${totalCount} 个要点`
@@ -661,7 +675,8 @@ function getBackEncouragement(
 
   return {
     mode: 'flame',
-    icon: '🕯️',
+    visual: 'candle',
+    badgeBg: 'bg-white border-orange-300',
     iconAnim: 'anim-flame-flicker',
     title: `给小火苗添把柴！已记起 ${hitCount}/${totalCount} 个要点`,
     tone: 'bg-orange-50 border-2 border-orange-300 text-orange-950 shadow-xs',
@@ -956,32 +971,64 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
 
       <!-- 采分点对照区（内部可滚动，保证按钮始终触手可及） -->
       <div class="flex-1 overflow-y-auto px-4 sm:px-6 py-3.5 space-y-2.5">
-        <div class="relative overflow-hidden rounded-2xl px-4 py-3.5 space-y-1.5 ${encouragement.tone}">
+        <div class="relative overflow-hidden rounded-2xl px-3.5 sm:px-4 py-3.5 ${encouragement.tone}">
           ${
             encouragement.stamp
-              ? `<div class="anim-stamp-slam pointer-events-none select-none absolute right-3 top-2.5 px-2 py-0.5 rounded-lg border-2 border-rose-500/80 text-rose-600/90 text-[11px] font-black tracking-wider bg-white/75">
+              ? `<div class="anim-stamp-slam pointer-events-none select-none absolute right-3 top-2.5 px-2 py-0.5 rounded-lg border-2 border-rose-500/80 text-rose-600/90 text-[11px] font-black tracking-wider bg-white/80">
                    ${escapeHtml(encouragement.stamp)}
                  </div>`
               : ''
           }
-          <div class="flex items-center gap-2 pr-16">
-            <span class="text-xl leading-none ${encouragement.iconAnim}">${encouragement.icon}</span>
-            <div class="text-sm sm:text-base font-extrabold ${encouragement.titleTone}">${escapeHtml(
-              encouragement.title
-            )}</div>
+          <div class="flex items-center gap-3.5">
+            <!-- 大号手帐插画徽章：让小苗/小花/火苗一眼醒目 -->
+            <div class="shrink-0 w-15 h-15 sm:w-16 sm:h-16 rounded-2xl border-2 border-dashed flex items-center justify-center ${encouragement.badgeBg}">
+              <div class="${encouragement.iconAnim}">
+                ${renderStageVisualSvg(encouragement.visual)}
+              </div>
+            </div>
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="text-sm sm:text-base font-extrabold leading-snug ${
+                encouragement.stamp ? 'pr-16' : ''
+              } ${encouragement.titleTone}">
+                ${escapeHtml(encouragement.title)}
+              </div>
+              <p class="text-xs sm:text-sm font-medium leading-relaxed opacity-90">${escapeHtml(
+                encouragement.text
+              )}</p>
+              <div class="flex items-center gap-2 flex-wrap pt-0.5">
+                ${
+                  encouragement.seedStageStep
+                    ? `<div class="inline-flex items-center gap-1 text-[11px] font-bold">
+                         <span class="px-1.5 py-0.5 rounded-md ${
+                           encouragement.seedStageStep >= 1
+                             ? 'bg-amber-200/80 text-amber-900'
+                             : 'bg-white/60 text-slate-400'
+                         }">🌰 种子</span>
+                         <span class="text-slate-400">›</span>
+                         <span class="px-1.5 py-0.5 rounded-md ${
+                           encouragement.seedStageStep >= 2
+                             ? 'bg-emerald-200/80 text-emerald-900'
+                             : 'bg-white/60 text-slate-400'
+                         }">🌱 小苗</span>
+                         <span class="text-slate-400">›</span>
+                         <span class="px-1.5 py-0.5 rounded-md ${
+                           encouragement.seedStageStep >= 3
+                             ? 'bg-pink-200/85 text-rose-900'
+                             : 'bg-white/60 text-slate-400'
+                         }">🌸 开花</span>
+                       </div>`
+                    : ''
+                }
+                ${
+                  encouragement.streakBadge
+                    ? `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/85 text-orange-700 border border-orange-200/90">
+                         ${escapeHtml(encouragement.streakBadge)}
+                       </span>`
+                    : ''
+                }
+              </div>
+            </div>
           </div>
-          <p class="text-xs sm:text-sm font-medium leading-relaxed opacity-90">${escapeHtml(
-            encouragement.text
-          )}</p>
-          ${
-            encouragement.streakBadge
-              ? `<div class="pt-0.5">
-                   <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/80 text-orange-700 border border-orange-200/90">
-                     ${escapeHtml(encouragement.streakBadge)}
-                   </span>
-                 </div>`
-              : ''
-          }
         </div>
         ${pointsHtml}
       </div>

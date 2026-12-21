@@ -1,7 +1,11 @@
 import './style.css';
 import { createDemoCards } from './data/demoCards';
 import { launchConfetti, playSoundEffect, type SoundEffectType } from './effects/celebration';
-import { renderStageVisualSvg, type StageVisualKind } from './effects/stageIcons';
+import {
+  preloadStageStickers,
+  renderStageVisualSvg,
+  type StageVisualKind,
+} from './effects/stageIcons';
 import { evaluateCard, toggleManualOverride } from './engine/matcher';
 import {
   ensureSeeded,
@@ -55,6 +59,7 @@ interface AppState {
   streakCount: number;
   /** 本次会话中已尝试过、点回正面重背的卡片（用于触发“逆袭开花”彩蛋） */
   retriedCardIds: string[];
+  floatingBanner: BackEncouragementView | null;
   showDeckModal: boolean;
   showSettingsModal: boolean;
   showReportModal: boolean;
@@ -150,6 +155,7 @@ const state: AppState = {
   showCover: shouldShowDailyCover(),
   streakCount: 0,
   retriedCardIds: [],
+  floatingBanner: null,
   showDeckModal: false,
   showSettingsModal: false,
   showReportModal: false,
@@ -412,8 +418,8 @@ function renderCardTags(tags?: string[]): string {
             data-tag="${escapeHtml(tag)}"
             class="px-2 py-0.5 rounded-md text-[11px] font-medium transition cursor-pointer ${
               state.tagFilter === tag
-                ? 'bg-indigo-600 text-white'
-                : 'bg-slate-100 text-slate-500 hover:bg-indigo-50 hover:text-indigo-600'
+                ? 'bg-[#FF6B4A] text-white shadow-xs'
+                : 'bg-slate-100 text-slate-500 hover:bg-[#FFF1EC] hover:text-[#E04B2D]'
             }"
           >
             #${escapeHtml(tag)}
@@ -689,6 +695,92 @@ function getBackEncouragement(
   };
 }
 
+let bannerTimer: number | null = null;
+
+function dismissFloatingBanner(immediate = false): void {
+  if (bannerTimer !== null) {
+    window.clearTimeout(bannerTimer);
+    bannerTimer = null;
+  }
+  if (!state.floatingBanner) return;
+  if (immediate) {
+    state.floatingBanner = null;
+    return;
+  }
+  const el = document.getElementById('floating-encouragement-banner');
+  if (el) {
+    el.classList.remove('anim-banner-drop');
+    el.classList.add('anim-banner-leave');
+    window.setTimeout(() => {
+      state.floatingBanner = null;
+      document.getElementById('floating-encouragement-wrap')?.remove();
+    }, 210);
+  } else {
+    state.floatingBanner = null;
+    render();
+  }
+}
+
+function showFloatingBanner(view: BackEncouragementView, durationMs = 3400): void {
+  if (bannerTimer !== null) {
+    window.clearTimeout(bannerTimer);
+    bannerTimer = null;
+  }
+  state.floatingBanner = view;
+  bannerTimer = window.setTimeout(() => {
+    dismissFloatingBanner(false);
+  }, durationMs);
+}
+
+function renderFloatingBanner(): string {
+  const b = state.floatingBanner;
+  if (!b) return '';
+
+  return `
+    <div id="floating-encouragement-wrap" class="fixed top-2 left-1/2 -translate-x-1/2 z-[45] w-[calc(100%-1rem)] max-w-xl pointer-events-none">
+      <div
+        id="floating-encouragement-banner"
+        role="status"
+        title="点击可立即收起"
+        class="anim-banner-drop pointer-events-auto cursor-pointer relative rounded-3xl px-4 py-3 shadow-xl backdrop-blur-md ${b.tone}"
+      >
+        ${
+          b.stamp
+            ? `<div class="anim-stamp-slam pointer-events-none select-none absolute right-3.5 top-2.5 px-2 py-0.5 rounded-lg border-2 border-rose-500/85 text-rose-600 text-[11px] font-black tracking-wider bg-white/90 shadow-xs">
+                 ${escapeHtml(b.stamp)}
+               </div>`
+            : ''
+        }
+        <div class="flex items-center gap-3">
+          <!-- 超大破框手帐贴纸：醒目又立体 -->
+          <div class="shrink-0 -ml-1.5 -my-2 flex items-center justify-center ${b.iconAnim}">
+            ${renderStageVisualSvg(b.visual)}
+          </div>
+          <div class="min-w-0 flex-1 space-y-0.5">
+            <div class="text-sm sm:text-base font-extrabold leading-snug ${
+              b.stamp ? 'pr-16' : ''
+            } ${b.titleTone}">
+              ${escapeHtml(b.title)}
+            </div>
+            <p class="text-xs sm:text-[13px] font-medium leading-snug opacity-90 line-clamp-2">
+              ${escapeHtml(b.text)}
+            </p>
+            ${
+              b.streakBadge
+                ? `<div class="pt-0.5">
+                     <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-white/90 text-orange-700 border border-orange-200">
+                       ${escapeHtml(b.streakBadge)}
+                     </span>
+                   </div>`
+                : ''
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function triggerBackFeedbackEffects(view: BackEncouragementView): void {
   playSoundEffect(view.sound, state.soundEnabled);
   if (view.confetti) {
@@ -742,7 +834,7 @@ function renderFront(card: Card, listLength: number): string {
           <div class="flex items-center gap-1.5">
             ${
               hasDeferred
-                ? `<button id="btn-restore-deferred" type="button" class="text-xs font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-1 rounded-full transition cursor-pointer">
+                ? `<button id="btn-restore-deferred" type="button" class="text-xs font-semibold text-[#E04B2D] bg-[#FFF1EC] hover:bg-[#FFE3D9] border border-[#FFD0C2] px-2.5 py-1 rounded-full transition cursor-pointer">
                      ↺ 找回跳过 (${state.deferredOrder.length})
                    </button>`
                 : ''
@@ -761,7 +853,7 @@ function renderFront(card: Card, listLength: number): string {
             id="transcript-input"
             rows="2"
             placeholder="点此用输入法语音口述，或直接点下方翻卡看答案..."
-            class="w-full rounded-2xl border border-slate-200 bg-white focus:border-indigo-400 focus:ring-3 focus:ring-indigo-100 px-3.5 py-2.5 pr-12 text-sm sm:text-base text-slate-800 leading-relaxed outline-none transition resize-none"
+            class="w-full rounded-2xl border border-slate-200 bg-white focus:border-[#FF7A45] focus:ring-3 focus:ring-[#FFE2D6] px-3.5 py-2.5 pr-12 text-sm sm:text-base text-slate-800 leading-relaxed outline-none transition resize-none"
           >${escapeHtml(state.transcript)}</textarea>
           ${
             state.transcript.length > 0
@@ -773,7 +865,7 @@ function renderFront(card: Card, listLength: number): string {
         <button
           id="btn-flip-check"
           type="button"
-          class="w-full py-3.5 px-6 rounded-2xl font-semibold text-base bg-indigo-600 text-white hover:bg-indigo-700 active:scale-[0.99] shadow-sm shadow-indigo-200 transition cursor-pointer"
+          class="w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-gradient-to-r from-[#FF7A45] to-[#FF5C77] text-white hover:brightness-105 active:scale-[0.99] shadow-md shadow-orange-200/80 transition cursor-pointer"
         >
           ${state.transcript.trim() ? '翻卡比对答案' : '翻转查看答案'}
         </button>
@@ -969,66 +1061,41 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
           : ''
       }
 
-      <!-- 采分点对照区（内部可滚动，保证按钮始终触手可及） -->
-      <div class="flex-1 overflow-y-auto px-4 sm:px-6 py-3.5 space-y-2.5">
-        <div class="relative overflow-hidden rounded-2xl px-3.5 sm:px-4 py-3.5 ${encouragement.tone}">
+      <!-- 采分点对照区（鼓励改为顶部悬浮弹窗后，这里整屏清爽展示采分点，仅保留一行轻量进度条） -->
+      <div class="flex-1 overflow-y-auto px-4 sm:px-6 py-3 space-y-2.5">
+        <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-1.5 rounded-xl bg-slate-50/90 border border-slate-200/70 text-[11px]">
           ${
-            encouragement.stamp
-              ? `<div class="anim-stamp-slam pointer-events-none select-none absolute right-3 top-2.5 px-2 py-0.5 rounded-lg border-2 border-rose-500/80 text-rose-600/90 text-[11px] font-black tracking-wider bg-white/80">
-                   ${escapeHtml(encouragement.stamp)}
+            encouragement.seedStageStep
+              ? `<div class="inline-flex items-center gap-1 font-bold">
+                   <span class="px-1.5 py-0.5 rounded-md ${
+                     encouragement.seedStageStep >= 1
+                       ? 'bg-amber-100 text-amber-900'
+                       : 'text-slate-400'
+                   }">🌰 种子</span>
+                   <span class="text-slate-300">›</span>
+                   <span class="px-1.5 py-0.5 rounded-md ${
+                     encouragement.seedStageStep >= 2
+                       ? 'bg-emerald-100 text-emerald-900'
+                       : 'text-slate-400'
+                   }">🌱 小苗</span>
+                   <span class="text-slate-300">›</span>
+                   <span class="px-1.5 py-0.5 rounded-md ${
+                     encouragement.seedStageStep >= 3
+                       ? 'bg-pink-100 text-rose-900'
+                       : 'text-slate-400'
+                   }">🌸 开花</span>
                  </div>`
-              : ''
+              : `<span class="font-bold text-orange-700">${escapeHtml(encouragement.title)}</span>`
           }
-          <div class="flex items-center gap-3.5">
-            <!-- 大号手帐贴纸徽章：让种子/小苗/小红花/火苗一眼醒目 -->
-            <div class="shrink-0 w-16 h-16 sm:w-20 sm:h-20 rounded-2xl border-2 border-dashed flex items-center justify-center p-1 ${encouragement.badgeBg}">
-              <div class="${encouragement.iconAnim}">
-                ${renderStageVisualSvg(encouragement.visual)}
-              </div>
-            </div>
-            <div class="min-w-0 flex-1 space-y-1">
-              <div class="text-sm sm:text-base font-extrabold leading-snug ${
-                encouragement.stamp ? 'pr-16' : ''
-              } ${encouragement.titleTone}">
-                ${escapeHtml(encouragement.title)}
-              </div>
-              <p class="text-xs sm:text-sm font-medium leading-relaxed opacity-90">${escapeHtml(
-                encouragement.text
-              )}</p>
-              <div class="flex items-center gap-2 flex-wrap pt-0.5">
-                ${
-                  encouragement.seedStageStep
-                    ? `<div class="inline-flex items-center gap-1 text-[11px] font-bold">
-                         <span class="px-1.5 py-0.5 rounded-md ${
-                           encouragement.seedStageStep >= 1
-                             ? 'bg-amber-200/80 text-amber-900'
-                             : 'bg-white/60 text-slate-400'
-                         }">🌰 种子</span>
-                         <span class="text-slate-400">›</span>
-                         <span class="px-1.5 py-0.5 rounded-md ${
-                           encouragement.seedStageStep >= 2
-                             ? 'bg-emerald-200/80 text-emerald-900'
-                             : 'bg-white/60 text-slate-400'
-                         }">🌱 小苗</span>
-                         <span class="text-slate-400">›</span>
-                         <span class="px-1.5 py-0.5 rounded-md ${
-                           encouragement.seedStageStep >= 3
-                             ? 'bg-pink-200/85 text-rose-900'
-                             : 'bg-white/60 text-slate-400'
-                         }">🌸 开花</span>
-                       </div>`
-                    : ''
-                }
-                ${
-                  encouragement.streakBadge
-                    ? `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/85 text-orange-700 border border-orange-200/90">
-                         ${escapeHtml(encouragement.streakBadge)}
-                       </span>`
-                    : ''
-                }
-              </div>
-            </div>
-          </div>
+          ${
+            encouragement.streakBadge
+              ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold bg-orange-50 text-orange-700 border border-orange-200">
+                   ${escapeHtml(encouragement.streakBadge)}
+                 </span>`
+              : `<span class="text-slate-400 font-medium">${
+                  encouragement.isDirectPeek ? '看完要点去开口背一遍吧' : '点击可标记背对了'
+                }</span>`
+          }
         </div>
         ${pointsHtml}
       </div>
@@ -1057,7 +1124,7 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
         <button
           id="btn-save-next"
           type="button"
-          class="flex-1 py-3 px-4 rounded-2xl font-semibold text-sm sm:text-base bg-indigo-600 text-white hover:bg-indigo-700 active:scale-[0.99] shadow-sm shadow-indigo-200 transition cursor-pointer"
+          class="flex-1 py-3 px-4 rounded-2xl font-bold text-sm sm:text-base bg-gradient-to-r from-[#FF7A45] to-[#FF5C77] text-white hover:brightness-105 active:scale-[0.99] shadow-md shadow-orange-200/80 transition cursor-pointer"
         >
           下一题 · ${escapeHtml(getNextIntervalShort(card, evaluation))} →
         </button>
@@ -1074,7 +1141,7 @@ function renderDeckModal(): string {
       const due = formatReviewDue(c.next_review_at);
       const badgeStyle = getSubjectBadgeStyle(c.subject);
       return `
-        <div class="p-3 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30 transition flex items-center justify-between gap-3">
+        <div class="p-3 rounded-xl border border-slate-200 hover:border-[#FFB299] hover:bg-[#FFF5F2] transition flex items-center justify-between gap-3">
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5 mb-1 flex-wrap">
               <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded border ${badgeStyle}">${escapeHtml(
@@ -1094,7 +1161,7 @@ function renderDeckModal(): string {
           <button
             type="button"
             data-jump-card="${idx}"
-            class="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+            class="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#FFF1EC] text-[#E04B2D] hover:bg-[#FFE2D6] cursor-pointer"
           >
             练习
           </button>
@@ -1114,7 +1181,7 @@ function renderDeckModal(): string {
         </div>
 
         <div class="px-4 sm:px-5 py-3 bg-slate-50 border-b border-slate-100 flex flex-wrap items-center gap-2">
-          <button id="btn-export-json" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition cursor-pointer">
+          <button id="btn-export-json" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#FF6B4A] text-white hover:bg-[#F25533] transition cursor-pointer">
             导出 JSON
           </button>
           <label class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 transition cursor-pointer">
@@ -1368,7 +1435,7 @@ function renderReportModal(): string {
             <button
               type="button"
               data-report-jump="${w.cardIndex}"
-              class="shrink-0 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 transition cursor-pointer"
+              class="shrink-0 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-[#FF6B4A] text-white hover:bg-[#F25533] transition cursor-pointer"
             >
               去攻克
             </button>
@@ -1397,9 +1464,9 @@ function renderReportModal(): string {
         <div class="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1">
           <!-- 4 张核心概览指标卡 -->
           <div class="grid grid-cols-2 gap-2.5">
-            <div class="rounded-2xl bg-indigo-50/70 border border-indigo-100 p-3.5">
-              <div class="text-[11px] text-indigo-600 font-medium">今日背诵时长</div>
-              <div class="text-lg sm:text-xl font-extrabold text-indigo-950 mt-0.5 tabular-nums">${formatDurationDetailed(
+            <div class="rounded-2xl bg-[#FFF3EE] border border-[#FFD8C9] p-3.5">
+              <div class="text-[11px] text-[#E04B2D] font-medium">今日背诵时长</div>
+              <div class="text-lg sm:text-xl font-extrabold text-[#6E2212] mt-0.5 tabular-nums">${formatDurationDetailed(
                 state.studyTime.todaySeconds
               )}</div>
             </div>
@@ -1457,7 +1524,7 @@ function renderReportModal(): string {
           <button
             id="btn-copy-report"
             type="button"
-            class="w-full py-2.5 px-4 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition cursor-pointer"
+            class="w-full py-2.5 px-4 rounded-xl text-sm font-bold bg-gradient-to-r from-[#FF7A45] to-[#FF5C77] text-white hover:brightness-105 transition cursor-pointer"
           >
             一键复制今日背诵战报
           </button>
@@ -1489,7 +1556,7 @@ function renderSettingsModal(): string {
               id="toggle-sound-enabled"
               type="checkbox"
               ${state.soundEnabled ? 'checked' : ''}
-              class="mt-1 w-5 h-5 accent-indigo-600 rounded cursor-pointer"
+              class="mt-1 w-5 h-5 accent-[#FF6B4A] rounded cursor-pointer"
             />
           </label>
 
@@ -1504,7 +1571,7 @@ function renderSettingsModal(): string {
               id="toggle-fuzzy-ln"
               type="checkbox"
               ${state.options.fuzzyLN ? 'checked' : ''}
-              class="mt-1 w-5 h-5 accent-indigo-600 rounded cursor-pointer"
+              class="mt-1 w-5 h-5 accent-[#FF6B4A] rounded cursor-pointer"
             />
           </label>
 
@@ -1549,7 +1616,7 @@ function renderJournalCover(): string {
         <!-- 手帐风发芽种子封面插画 -->
         <div class="rounded-2xl overflow-hidden border border-[#EAE0CE] bg-[#FDF8EE] shadow-xs">
           <img
-            src="./cover-sprout.png"
+            src="./cover-sprout.webp"
             alt="手帐风发芽小种子"
             class="w-full h-auto block"
           />
@@ -1575,9 +1642,9 @@ function renderJournalCover(): string {
             <div class="text-[11px] font-medium text-[#4A7D51]">已开花</div>
             <div class="text-lg font-extrabold text-[#2F5935] tabular-nums">${masteredCount}</div>
           </div>
-          <div class="rounded-2xl bg-[#F4F2FF] border border-[#DDD6FE] py-2.5 px-2">
-            <div class="text-[11px] font-medium text-[#6356A8]">今日已背</div>
-            <div class="text-lg font-extrabold text-[#3E3278] tabular-nums">${todayAttempts}</div>
+          <div class="rounded-2xl bg-[#FFF1EC] border border-[#FFD0C2] py-2.5 px-2">
+            <div class="text-[11px] font-medium text-[#D94E34]">今日已背</div>
+            <div class="text-lg font-extrabold text-[#7D2616] tabular-nums">${todayAttempts}</div>
           </div>
         </div>
 
@@ -1585,7 +1652,7 @@ function renderJournalCover(): string {
         <button
           id="btn-enter-study"
           type="button"
-          class="w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-[#4F46E5] text-white hover:bg-[#4338CA] active:scale-[0.99] shadow-md shadow-indigo-200 transition cursor-pointer"
+          class="w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-gradient-to-r from-[#FF7A45] to-[#FF5C77] text-white hover:brightness-105 active:scale-[0.99] shadow-md shadow-orange-200/80 transition cursor-pointer"
         >
           ${todayAttempts === 0 ? '🌱 开启今日第一遍背诵' : '🔥 继续今天的背诵'}
         </button>
@@ -1617,10 +1684,10 @@ function render(): void {
       <button
         type="button"
         data-filter="${escapeHtml(f.key)}"
-        class="shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold transition cursor-pointer ${
+        class="shrink-0 px-2.5 py-1 rounded-full text-xs font-bold transition cursor-pointer ${
           state.filter === f.key
-            ? 'bg-indigo-600 text-white shadow-xs'
-            : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+            ? 'bg-gradient-to-r from-[#FF7A45] to-[#FF5C77] text-white shadow-sm shadow-orange-200'
+            : 'bg-white text-slate-600 border border-slate-200 hover:bg-[#FFF5F2] hover:border-[#FFD0C2] hover:text-[#E04B2D]'
         }"
       >
         ${escapeHtml(f.label)}
@@ -1636,7 +1703,7 @@ function render(): void {
       <select
         id="select-chapter"
         aria-label="选择单元"
-        class="shrink-0 max-w-[165px] sm:max-w-[240px] truncate px-2.5 py-1 rounded-full text-xs font-medium bg-white border border-slate-200 text-slate-700 outline-none focus:border-indigo-400 cursor-pointer"
+        class="shrink-0 max-w-[165px] sm:max-w-[240px] truncate px-2.5 py-1 rounded-full text-xs font-medium bg-white border border-slate-200 text-slate-700 outline-none focus:border-[#FF7A45] cursor-pointer"
       >
         <option value="all" ${state.chapterFilter === 'all' ? 'selected' : ''}>全部单元</option>
         ${chapters
@@ -1653,9 +1720,9 @@ function render(): void {
 
   const activeTagPill = state.tagFilter
     ? `
-      <span class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-semibold border border-indigo-200">
+      <span class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FFF1EC] text-[#E04B2D] text-[11px] font-semibold border border-[#FFD0C2]">
         #${escapeHtml(state.tagFilter)}
-        <button id="btn-clear-tag" type="button" class="hover:text-indigo-950 cursor-pointer">×</button>
+        <button id="btn-clear-tag" type="button" class="hover:text-[#9C2B14] cursor-pointer">×</button>
       </span>
     `
     : '';
@@ -1666,7 +1733,7 @@ function render(): void {
       <div class="flashcard-shell bg-white rounded-3xl border border-slate-200 p-8 flex flex-col items-center justify-center text-center space-y-3">
         <h2 class="text-lg font-bold text-slate-800">当前筛选下没有匹配卡片</h2>
         <p class="text-sm text-slate-500">可以清除筛选或切换到「全部」继续练习。</p>
-        <button id="btn-show-all" type="button" class="mt-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 cursor-pointer">
+        <button id="btn-show-all" type="button" class="mt-2 px-4 py-2 rounded-xl bg-[#FF6B4A] text-white text-sm font-semibold hover:bg-[#F25533] cursor-pointer">
           查看全部题目
         </button>
       </div>
@@ -1688,7 +1755,7 @@ function render(): void {
             title="查看今日复习手帐封面"
             class="flex items-center gap-2 hover:opacity-85 transition cursor-pointer"
           >
-            <img src="./icon-sprout.png" alt="声忆发芽种子" class="w-7 h-7 rounded-lg border border-amber-200/80 object-cover" />
+            <img src="./icon-sprout.webp" alt="声忆发芽种子" class="w-7 h-7 rounded-lg border border-amber-200/80 object-cover" />
             <h1 class="text-sm font-bold text-slate-900 tracking-wide">声忆</h1>
           </button>
 
@@ -1707,7 +1774,7 @@ function render(): void {
               id="study-time-badge"
               type="button"
               title="点击查看累计背诵时长"
-              class="px-2 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition cursor-pointer tabular-nums"
+              class="px-2 py-1 rounded-full text-[11px] font-semibold bg-[#FFF1EC] text-[#E04B2D] hover:bg-[#FFE3D9] transition cursor-pointer tabular-nums"
             >
               今日 ${formatDurationShort(state.studyTime.todaySeconds)}
             </button>
@@ -1746,6 +1813,7 @@ function render(): void {
       </main>
     </div>
 
+    ${renderFloatingBanner()}
     ${renderJournalCover()}
     ${renderDeckModal()}
     ${renderSettingsModal()}
@@ -1822,6 +1890,7 @@ function animateCardFlyOut(
 }
 
 function resetCardInput(): void {
+  dismissFloatingBanner(true);
   state.side = 'front';
   state.transcript = '';
   state.evaluation = null;
@@ -1978,6 +2047,11 @@ function bindSwipeToDefer(): void {
 }
 
 function bindEvents(): void {
+  // 点击顶部悬浮鼓励弹窗可立即收起
+  document.getElementById('floating-encouragement-banner')?.addEventListener('click', () => {
+    dismissFloatingBanner(false);
+  });
+
   // 手帐封面：开始背诵 / 顶栏小鸟随时重开封面
   document.getElementById('btn-enter-study')?.addEventListener('click', () => {
     markCoverSeenToday();
@@ -2159,6 +2233,7 @@ function bindEvents(): void {
       }
 
       const feedback = getBackEncouragement(card, hasTranscript, hitCount, totalCount, trapCount);
+      showFloatingBanner(feedback);
       render();
       triggerBackFeedbackEffects(feedback);
     });
@@ -2218,6 +2293,7 @@ function bindEvents(): void {
           totalCount,
           trapCount
         );
+        showFloatingBanner(feedback);
         render();
         triggerBackFeedbackEffects(feedback);
         return;
@@ -2414,6 +2490,7 @@ async function bootstrap(): Promise<void> {
     state.cards = createDemoCards();
     state.logs = [];
   }
+  preloadStageStickers();
   startStudyTimer();
   render();
 }

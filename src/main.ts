@@ -418,8 +418,8 @@ function renderCardTags(tags?: string[]): string {
             data-tag="${escapeHtml(tag)}"
             class="px-2 py-0.5 rounded-md text-[11px] font-medium transition cursor-pointer ${
               state.tagFilter === tag
-                ? 'bg-[#FF6B4A] text-white shadow-xs'
-                : 'bg-slate-100 text-slate-500 hover:bg-[#FFF1EC] hover:text-[#E04B2D]'
+                ? 'bg-[#0EA5E9] text-white shadow-xs'
+                : 'bg-slate-100 text-slate-500 hover:bg-sky-50 hover:text-sky-700'
             }"
           >
             #${escapeHtml(tag)}
@@ -696,11 +696,16 @@ function getBackEncouragement(
 }
 
 let bannerTimer: number | null = null;
+let bannerLeaveTimer: number | null = null;
 
 function dismissFloatingBanner(immediate = false): void {
   if (bannerTimer !== null) {
     window.clearTimeout(bannerTimer);
     bannerTimer = null;
+  }
+  if (bannerLeaveTimer !== null) {
+    window.clearTimeout(bannerLeaveTimer);
+    bannerLeaveTimer = null;
   }
   if (!state.floatingBanner) return;
   if (immediate) {
@@ -711,7 +716,8 @@ function dismissFloatingBanner(immediate = false): void {
   if (el) {
     el.classList.remove('anim-banner-drop');
     el.classList.add('anim-banner-leave');
-    window.setTimeout(() => {
+    bannerLeaveTimer = window.setTimeout(() => {
+      bannerLeaveTimer = null;
       state.floatingBanner = null;
       document.getElementById('floating-encouragement-wrap')?.remove();
     }, 210);
@@ -725,6 +731,10 @@ function showFloatingBanner(view: BackEncouragementView, durationMs = 3400): voi
   if (bannerTimer !== null) {
     window.clearTimeout(bannerTimer);
     bannerTimer = null;
+  }
+  if (bannerLeaveTimer !== null) {
+    window.clearTimeout(bannerLeaveTimer);
+    bannerLeaveTimer = null;
   }
   state.floatingBanner = view;
   bannerTimer = window.setTimeout(() => {
@@ -834,7 +844,7 @@ function renderFront(card: Card, listLength: number): string {
           <div class="flex items-center gap-1.5">
             ${
               hasDeferred
-                ? `<button id="btn-restore-deferred" type="button" class="text-xs font-semibold text-[#E04B2D] bg-[#FFF1EC] hover:bg-[#FFE3D9] border border-[#FFD0C2] px-2.5 py-1 rounded-full transition cursor-pointer">
+                ? `<button id="btn-restore-deferred" type="button" class="text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 px-2.5 py-1 rounded-full transition cursor-pointer">
                      ↺ 找回跳过 (${state.deferredOrder.length})
                    </button>`
                 : ''
@@ -853,7 +863,7 @@ function renderFront(card: Card, listLength: number): string {
             id="transcript-input"
             rows="2"
             placeholder="点此用输入法语音口述，或直接点下方翻卡看答案..."
-            class="w-full rounded-2xl border border-slate-200 bg-white focus:border-[#FF7A45] focus:ring-3 focus:ring-[#FFE2D6] px-3.5 py-2.5 pr-12 text-sm sm:text-base text-slate-800 leading-relaxed outline-none transition resize-none"
+            class="w-full rounded-2xl border border-slate-200 bg-white focus:border-sky-400 focus:ring-3 focus:ring-sky-100 px-3.5 py-2.5 pr-12 text-sm sm:text-base text-slate-800 leading-relaxed outline-none transition resize-none"
           >${escapeHtml(state.transcript)}</textarea>
           ${
             state.transcript.length > 0
@@ -865,7 +875,7 @@ function renderFront(card: Card, listLength: number): string {
         <button
           id="btn-flip-check"
           type="button"
-          class="w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-gradient-to-r from-[#FF7A45] to-[#FF5C77] text-white hover:brightness-105 active:scale-[0.99] shadow-md shadow-orange-200/80 transition cursor-pointer"
+          class="w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-gradient-to-r from-[#38BDF8] to-[#2563EB] text-white hover:brightness-105 active:scale-[0.99] shadow-md shadow-sky-200/80 transition cursor-pointer"
         >
           ${state.transcript.trim() ? '翻卡比对答案' : '翻转查看答案'}
         </button>
@@ -1124,7 +1134,7 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
         <button
           id="btn-save-next"
           type="button"
-          class="flex-1 py-3 px-4 rounded-2xl font-bold text-sm sm:text-base bg-gradient-to-r from-[#FF7A45] to-[#FF5C77] text-white hover:brightness-105 active:scale-[0.99] shadow-md shadow-orange-200/80 transition cursor-pointer"
+          class="flex-1 py-3 px-4 rounded-2xl font-bold text-sm sm:text-base bg-gradient-to-r from-[#38BDF8] to-[#2563EB] text-white hover:brightness-105 active:scale-[0.99] shadow-md shadow-sky-200/80 transition cursor-pointer"
         >
           下一题 · ${escapeHtml(getNextIntervalShort(card, evaluation))} →
         </button>
@@ -1141,7 +1151,7 @@ function renderDeckModal(): string {
       const due = formatReviewDue(c.next_review_at);
       const badgeStyle = getSubjectBadgeStyle(c.subject);
       return `
-        <div class="p-3 rounded-xl border border-slate-200 hover:border-[#FFB299] hover:bg-[#FFF5F2] transition flex items-center justify-between gap-3">
+        <div class="p-3 rounded-xl border border-slate-200 hover:border-sky-300 hover:bg-sky-50/40 transition flex items-center justify-between gap-3">
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5 mb-1 flex-wrap">
               <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded border ${badgeStyle}">${escapeHtml(
@@ -1161,7 +1171,7 @@ function renderDeckModal(): string {
           <button
             type="button"
             data-jump-card="${idx}"
-            class="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#FFF1EC] text-[#E04B2D] hover:bg-[#FFE2D6] cursor-pointer"
+            class="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg bg-sky-50 text-sky-700 hover:bg-sky-100 cursor-pointer"
           >
             练习
           </button>
@@ -1181,7 +1191,7 @@ function renderDeckModal(): string {
         </div>
 
         <div class="px-4 sm:px-5 py-3 bg-slate-50 border-b border-slate-100 flex flex-wrap items-center gap-2">
-          <button id="btn-export-json" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#FF6B4A] text-white hover:bg-[#F25533] transition cursor-pointer">
+          <button id="btn-export-json" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0EA5E9] text-white hover:bg-[#0284C7] transition cursor-pointer">
             导出 JSON
           </button>
           <label class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 transition cursor-pointer">
@@ -1435,7 +1445,7 @@ function renderReportModal(): string {
             <button
               type="button"
               data-report-jump="${w.cardIndex}"
-              class="shrink-0 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-[#FF6B4A] text-white hover:bg-[#F25533] transition cursor-pointer"
+              class="shrink-0 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-[#0EA5E9] text-white hover:bg-[#0284C7] transition cursor-pointer"
             >
               去攻克
             </button>
@@ -1464,9 +1474,9 @@ function renderReportModal(): string {
         <div class="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1">
           <!-- 4 张核心概览指标卡 -->
           <div class="grid grid-cols-2 gap-2.5">
-            <div class="rounded-2xl bg-[#FFF3EE] border border-[#FFD8C9] p-3.5">
-              <div class="text-[11px] text-[#E04B2D] font-medium">今日背诵时长</div>
-              <div class="text-lg sm:text-xl font-extrabold text-[#6E2212] mt-0.5 tabular-nums">${formatDurationDetailed(
+            <div class="rounded-2xl bg-sky-50 border border-sky-200/80 p-3.5">
+              <div class="text-[11px] text-sky-700 font-medium">今日背诵时长</div>
+              <div class="text-lg sm:text-xl font-extrabold text-sky-950 mt-0.5 tabular-nums">${formatDurationDetailed(
                 state.studyTime.todaySeconds
               )}</div>
             </div>
@@ -1524,7 +1534,7 @@ function renderReportModal(): string {
           <button
             id="btn-copy-report"
             type="button"
-            class="w-full py-2.5 px-4 rounded-xl text-sm font-bold bg-gradient-to-r from-[#FF7A45] to-[#FF5C77] text-white hover:brightness-105 transition cursor-pointer"
+            class="w-full py-2.5 px-4 rounded-xl text-sm font-bold bg-gradient-to-r from-[#38BDF8] to-[#2563EB] text-white hover:brightness-105 transition cursor-pointer"
           >
             一键复制今日背诵战报
           </button>
@@ -1556,7 +1566,7 @@ function renderSettingsModal(): string {
               id="toggle-sound-enabled"
               type="checkbox"
               ${state.soundEnabled ? 'checked' : ''}
-              class="mt-1 w-5 h-5 accent-[#FF6B4A] rounded cursor-pointer"
+              class="mt-1 w-5 h-5 accent-[#0EA5E9] rounded cursor-pointer"
             />
           </label>
 
@@ -1571,7 +1581,7 @@ function renderSettingsModal(): string {
               id="toggle-fuzzy-ln"
               type="checkbox"
               ${state.options.fuzzyLN ? 'checked' : ''}
-              class="mt-1 w-5 h-5 accent-[#FF6B4A] rounded cursor-pointer"
+              class="mt-1 w-5 h-5 accent-[#0EA5E9] rounded cursor-pointer"
             />
           </label>
 
@@ -1642,9 +1652,9 @@ function renderJournalCover(): string {
             <div class="text-[11px] font-medium text-[#4A7D51]">已开花</div>
             <div class="text-lg font-extrabold text-[#2F5935] tabular-nums">${masteredCount}</div>
           </div>
-          <div class="rounded-2xl bg-[#FFF1EC] border border-[#FFD0C2] py-2.5 px-2">
-            <div class="text-[11px] font-medium text-[#D94E34]">今日已背</div>
-            <div class="text-lg font-extrabold text-[#7D2616] tabular-nums">${todayAttempts}</div>
+          <div class="rounded-2xl bg-sky-50 border border-sky-200 py-2.5 px-2">
+            <div class="text-[11px] font-medium text-sky-700">今日已背</div>
+            <div class="text-lg font-extrabold text-sky-950 tabular-nums">${todayAttempts}</div>
           </div>
         </div>
 
@@ -1652,7 +1662,7 @@ function renderJournalCover(): string {
         <button
           id="btn-enter-study"
           type="button"
-          class="w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-gradient-to-r from-[#FF7A45] to-[#FF5C77] text-white hover:brightness-105 active:scale-[0.99] shadow-md shadow-orange-200/80 transition cursor-pointer"
+          class="w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-gradient-to-r from-[#38BDF8] to-[#2563EB] text-white hover:brightness-105 active:scale-[0.99] shadow-md shadow-sky-200/80 transition cursor-pointer"
         >
           ${todayAttempts === 0 ? '🌱 开启今日第一遍背诵' : '🔥 继续今天的背诵'}
         </button>
@@ -1686,8 +1696,8 @@ function render(): void {
         data-filter="${escapeHtml(f.key)}"
         class="shrink-0 px-2.5 py-1 rounded-full text-xs font-bold transition cursor-pointer ${
           state.filter === f.key
-            ? 'bg-gradient-to-r from-[#FF7A45] to-[#FF5C77] text-white shadow-sm shadow-orange-200'
-            : 'bg-white text-slate-600 border border-slate-200 hover:bg-[#FFF5F2] hover:border-[#FFD0C2] hover:text-[#E04B2D]'
+            ? 'bg-gradient-to-r from-[#38BDF8] to-[#2563EB] text-white shadow-sm shadow-sky-200'
+            : 'bg-white text-slate-600 border border-slate-200 hover:bg-sky-50 hover:border-sky-200 hover:text-sky-700'
         }"
       >
         ${escapeHtml(f.label)}
@@ -1703,7 +1713,7 @@ function render(): void {
       <select
         id="select-chapter"
         aria-label="选择单元"
-        class="shrink-0 max-w-[165px] sm:max-w-[240px] truncate px-2.5 py-1 rounded-full text-xs font-medium bg-white border border-slate-200 text-slate-700 outline-none focus:border-[#FF7A45] cursor-pointer"
+        class="shrink-0 max-w-[165px] sm:max-w-[240px] truncate px-2.5 py-1 rounded-full text-xs font-medium bg-white border border-slate-200 text-slate-700 outline-none focus:border-sky-400 cursor-pointer"
       >
         <option value="all" ${state.chapterFilter === 'all' ? 'selected' : ''}>全部单元</option>
         ${chapters
@@ -1720,9 +1730,9 @@ function render(): void {
 
   const activeTagPill = state.tagFilter
     ? `
-      <span class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FFF1EC] text-[#E04B2D] text-[11px] font-semibold border border-[#FFD0C2]">
+      <span class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 text-[11px] font-semibold border border-sky-200">
         #${escapeHtml(state.tagFilter)}
-        <button id="btn-clear-tag" type="button" class="hover:text-[#9C2B14] cursor-pointer">×</button>
+        <button id="btn-clear-tag" type="button" class="hover:text-sky-950 cursor-pointer">×</button>
       </span>
     `
     : '';
@@ -1733,7 +1743,7 @@ function render(): void {
       <div class="flashcard-shell bg-white rounded-3xl border border-slate-200 p-8 flex flex-col items-center justify-center text-center space-y-3">
         <h2 class="text-lg font-bold text-slate-800">当前筛选下没有匹配卡片</h2>
         <p class="text-sm text-slate-500">可以清除筛选或切换到「全部」继续练习。</p>
-        <button id="btn-show-all" type="button" class="mt-2 px-4 py-2 rounded-xl bg-[#FF6B4A] text-white text-sm font-semibold hover:bg-[#F25533] cursor-pointer">
+        <button id="btn-show-all" type="button" class="mt-2 px-4 py-2 rounded-xl bg-[#0EA5E9] text-white text-sm font-semibold hover:bg-[#0284C7] cursor-pointer">
           查看全部题目
         </button>
       </div>
@@ -1774,7 +1784,7 @@ function render(): void {
               id="study-time-badge"
               type="button"
               title="点击查看累计背诵时长"
-              class="px-2 py-1 rounded-full text-[11px] font-semibold bg-[#FFF1EC] text-[#E04B2D] hover:bg-[#FFE3D9] transition cursor-pointer tabular-nums"
+              class="px-2 py-1 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 hover:bg-sky-100 transition cursor-pointer tabular-nums"
             >
               今日 ${formatDurationShort(state.studyTime.todaySeconds)}
             </button>
@@ -2262,17 +2272,19 @@ function bindEvents(): void {
     });
   });
 
-  // 人工修正（防误杀）：若修正后达成 100% 全对，同步触发撒花与火苗庆祝
+  // 人工修正（防误杀）：每次点「背对了」产生进步（长小苗/长叶/满分开花）都弹出鼓励
   document.querySelectorAll<HTMLButtonElement>('[data-toggle-point]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const pointId = btn.dataset.togglePoint;
       const card = getCurrentCard();
       if (!pointId || !state.evaluation || !card) return;
 
-      const wasPerfect =
-        state.evaluation.point_results.every(
-          (p) => p.status === 'HIT' || p.status === 'MANUAL_HIT'
-        );
+      const prevHitCount = state.evaluation.point_results.filter(
+        (p) => p.status === 'HIT' || p.status === 'MANUAL_HIT'
+      ).length;
+      const wasPerfect = state.evaluation.point_results.every(
+        (p) => p.status === 'HIT' || p.status === 'MANUAL_HIT'
+      );
 
       const nextEval = toggleManualOverride(state.evaluation, pointId);
       state.evaluation = nextEval;
@@ -2286,6 +2298,9 @@ function bindEvents(): void {
 
       if (!wasPerfect && isNowPerfect) {
         state.streakCount += 1;
+      }
+
+      if (hitCount > prevHitCount) {
         const feedback = getBackEncouragement(
           card,
           nextEval.raw_transcript.trim().length > 0,

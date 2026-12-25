@@ -59,16 +59,50 @@ export const db = new RViewDatabase();
 
 /**
  * 初始化数据库：
- * - 若题库为空或内置题库版本升级，自动切换为最新历史/道法完整题库（并隐藏/清理旧版地理/生物卡片）
+ * - 首次启动直接写入内置题库
+ * - 若内置题库版本升级，采用无损合并：保留已有卡片的复习进度（interval_step / next_review_at / created_at）与用户自建卡片，
+ *   仅同步更新内置卡片的题目、采分点、标签及新增卡片
  */
 export async function ensureSeeded(): Promise<void> {
   const count = await db.cards.count();
   const savedVersion = typeof localStorage !== 'undefined' ? localStorage.getItem(SEED_VERSION_KEY) : null;
 
-  if (count === 0 || savedVersion !== SEED_VERSION) {
+  if (count === 0) {
+    await db.cards.bulkPut(createDemoCards());
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SEED_VERSION_KEY, SEED_VERSION);
+    }
+    return;
+  }
+
+  if (savedVersion !== SEED_VERSION) {
+    const isSameSeries = savedVersion?.startsWith('2026-g8-his-dao-full-');
     await db.transaction('rw', db.cards, async () => {
-      await db.cards.clear();
-      await db.cards.bulkPut(createDemoCards());
+      if (!isSameSeries) {
+        // 旧版早期题库（如旧地理/生物）直接切换为新版完整题库
+        await db.cards.clear();
+        await db.cards.bulkPut(createDemoCards());
+        return;
+      }
+
+      const existingCards = await db.cards.toArray();
+      const existingById = new Map(existingCards.map((c) => [c.id, c]));
+      const now = Date.now();
+      const seedCards = createDemoCards(now);
+
+      const mergedSeedCards: Card[] = seedCards.map((seed) => {
+        const old = existingById.get(seed.id);
+        if (!old) return seed;
+        return {
+          ...seed,
+          interval_step: old.interval_step,
+          next_review_at: old.next_review_at,
+          created_at: old.created_at,
+          updated_at: now,
+        };
+      });
+
+      await db.cards.bulkPut(mergedSeedCards);
     });
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(SEED_VERSION_KEY, SEED_VERSION);

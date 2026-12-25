@@ -29,7 +29,8 @@ import type {
   TrapHighlightSpan,
 } from './types';
 
-type FilterMode = 'all' | 'due' | string;
+type FilterMode = 'all' | string;
+type GrowthStatusFilter = 'all' | 'water' | 'growing' | 'unstarted' | 'blooming';
 
 type CardEnterAnim =
   | ''
@@ -43,6 +44,7 @@ interface AppState {
   logs: ReviewLog[];
   filter: FilterMode;
   chapterFilter: string;
+  statusFilter: GrowthStatusFilter;
   tagFilter: string;
   /** 本轮上滑跳过的陌生题 ID 队列（自动排到当前队列末尾） */
   deferredOrder: string[];
@@ -70,6 +72,8 @@ const SETTINGS_KEY = 'rview_engine_options_v1';
 const SOUND_KEY = 'rview_sound_enabled_v1';
 const COVER_SEEN_KEY = 'rview_cover_seen_date_v1';
 const SUBJECT_ORDER = ['历史', '道法'];
+const KEY_POINTS_TAG = '背诵重点';
+const KEY_POINTS_FILTER = '__key_points__';
 
 function loadSoundEnabled(): boolean {
   try {
@@ -142,6 +146,7 @@ const state: AppState = {
   logs: [],
   filter: 'all',
   chapterFilter: 'all',
+  statusFilter: 'all',
   tagFilter: '',
   deferredOrder: [],
   currentIndex: 0,
@@ -290,7 +295,7 @@ function getOrderedSubjects(): string[] {
 }
 
 function getChaptersForCurrentSubject(): string[] {
-  if (state.filter === 'all' || state.filter === 'due') return [];
+  if (state.filter === 'all') return [];
   const seen = new Set<string>();
   const list: string[] = [];
   for (const c of state.cards) {
@@ -302,15 +307,33 @@ function getChaptersForCurrentSubject(): string[] {
   return list;
 }
 
-function getFilteredCards(): Card[] {
-  const now = Date.now();
+/**
+ * 判定单张卡片当前的植物成长阶段：
+ * - water（💧 及时浇水）：曾全对开花，且已到复习时间（最优先、压力最小）
+ * - growing（🌿 长叶中）：已开始练过，但尚未全对开花
+ * - unstarted（🌰 还没发芽）：完全没开始练过的新题
+ * - blooming（🌸 盛开中）：已全对开花，且仍在记忆稳固期内（暂无需复习）
+ */
+function getCardGrowthStatus(
+  card: Card,
+  now = Date.now()
+): Exclude<GrowthStatusFilter, 'all'> {
+  if (isCardPreviouslyMastered(card)) {
+    return card.next_review_at <= now ? 'water' : 'blooming';
+  }
+  const hasPracticed = state.logs.some((log) => log.card_id === card.id);
+  return hasPracticed ? 'growing' : 'unstarted';
+}
+
+/** 按学科 / 背诵重点 / 单元 / 标签筛选后的基础范围（不含成长状态筛选） */
+function getScopedCards(): Card[] {
   let list = state.cards;
 
-  if (state.filter === 'due') {
-    list = list.filter((c) => c.next_review_at <= now);
-  } else if (state.filter !== 'all') {
+  if (state.filter !== 'all') {
     list = list.filter((c) => c.subject === state.filter);
-    if (state.chapterFilter !== 'all') {
+    if (state.chapterFilter === KEY_POINTS_FILTER) {
+      list = list.filter((c) => c.tags?.includes(KEY_POINTS_TAG));
+    } else if (state.chapterFilter !== 'all') {
       list = list.filter((c) => c.chapter === state.chapterFilter);
     }
   }
@@ -319,7 +342,18 @@ function getFilteredCards(): Card[] {
     list = list.filter((c) => c.tags?.includes(state.tagFilter));
   }
 
-  // 把本轮右滑跳过的陌生题排到当前队列最后（保持跳过顺序）
+  return list;
+}
+
+function getFilteredCards(): Card[] {
+  const now = Date.now();
+  let list = getScopedCards();
+
+  if (state.statusFilter !== 'all') {
+    list = list.filter((c) => getCardGrowthStatus(c, now) === state.statusFilter);
+  }
+
+  // 把本轮上滑跳过的陌生题排到当前队列最后（保持跳过顺序）
   if (state.deferredOrder.length > 0) {
     const deferredIndex = new Map(state.deferredOrder.map((id, idx) => [id, idx]));
     const normalCards: Card[] = [];
@@ -480,21 +514,26 @@ function renderCardTags(tags?: string[]): string {
   return `
     <div class="flex items-center gap-1.5 flex-wrap">
       ${tags
-        .map(
-          (tag) => `
+        .map((tag) => {
+          const isKeyTag = tag === KEY_POINTS_TAG;
+          const isActive = state.tagFilter === tag;
+          const cls = isKeyTag
+            ? isActive
+              ? 'bg-gradient-to-r from-[#86BE3F] to-[#5E9E2A] text-white font-bold shadow-sm ring-2 ring-[#CBE4A4]'
+              : 'bg-gradient-to-r from-[#FFE79E] to-[#FFD56B] text-[#734200] border border-[#F0B429] font-bold shadow-xs hover:brightness-105'
+            : isActive
+              ? 'bg-[#6CA832] text-white shadow-xs'
+              : 'bg-slate-100 text-slate-500 hover:bg-[#F1F8E6] hover:text-[#3F6F19]';
+          return `
           <button
             type="button"
             data-tag="${escapeHtml(tag)}"
-            class="px-2 py-0.5 rounded-md text-[11px] font-medium transition cursor-pointer ${
-              state.tagFilter === tag
-                ? 'bg-[#6CA832] text-white shadow-xs'
-                : 'bg-slate-100 text-slate-500 hover:bg-[#F1F8E6] hover:text-[#3F6F19]'
-            }"
+            class="px-2 py-0.5 rounded-md text-[11px] font-medium transition cursor-pointer ${cls}"
           >
-            #${escapeHtml(tag)}
+            ${isKeyTag ? '⭐ ' : ''}#${escapeHtml(tag)}
           </button>
-        `
-        )
+        `;
+        })
         .join('')}
     </div>
   `;
@@ -1775,14 +1814,25 @@ function render(): void {
   if (!app) return;
 
   const subjects = getOrderedSubjects();
-  const dueCount = state.cards.filter((c) => c.next_review_at <= Date.now()).length;
+  const now = Date.now();
   const chapters = getChaptersForCurrentSubject();
+  const scopedCards = getScopedCards();
   const filtered = getFilteredCards();
   const currentCard = getCurrentCard();
 
+  const statusCounts = {
+    all: scopedCards.length,
+    water: 0,
+    growing: 0,
+    unstarted: 0,
+    blooming: 0,
+  };
+  for (const card of scopedCards) {
+    statusCounts[getCardGrowthStatus(card, now)] += 1;
+  }
+
   const filterButtons = [
     { key: 'all', label: `全部 ${state.cards.length}` },
-    { key: 'due', label: `待复习 ${dueCount}` },
     ...subjects.map((s) => ({
       key: s,
       label: `${s} ${state.cards.filter((c) => c.subject === s).length}`,
@@ -1805,6 +1855,28 @@ function render(): void {
     )
     .join('');
 
+  const keyPointsCount =
+    state.filter !== 'all'
+      ? state.cards.filter((c) => c.subject === state.filter && c.tags?.includes(KEY_POINTS_TAG)).length
+      : 0;
+
+  const keyPointsPill =
+    keyPointsCount > 0
+      ? `
+      <button
+        id="btn-key-points"
+        type="button"
+        class="shrink-0 px-2.5 py-1 rounded-full text-xs font-bold transition cursor-pointer ${
+          state.chapterFilter === KEY_POINTS_FILTER
+            ? 'bg-gradient-to-r from-[#86BE3F] to-[#5E9E2A] text-white shadow-sm shadow-[#86BE3F]/35 ring-2 ring-[#CBE4A4]/80'
+            : 'bg-gradient-to-r from-[#FFE79E] to-[#FFD56B] text-[#734200] border border-[#F0B429] shadow-xs hover:brightness-105'
+        }"
+      >
+        ⭐ 背诵重点 ${keyPointsCount}
+      </button>
+    `
+      : '';
+
   // 紧凑单行单元下拉选择器，绝不占满手机上半屏
   const chapterSelect =
     chapters.length > 0
@@ -1815,6 +1887,13 @@ function render(): void {
         class="shrink-0 max-w-[165px] sm:max-w-[240px] truncate px-2.5 py-1 rounded-full text-xs font-medium bg-white border border-slate-200 text-slate-700 outline-none focus:border-[#7BB638] cursor-pointer"
       >
         <option value="all" ${state.chapterFilter === 'all' ? 'selected' : ''}>全部单元</option>
+        ${
+          keyPointsCount > 0
+            ? `<option value="${KEY_POINTS_FILTER}" ${
+                state.chapterFilter === KEY_POINTS_FILTER ? 'selected' : ''
+              }>⭐ 背诵重点（${keyPointsCount}题）</option>`
+            : ''
+        }
         ${chapters
           .map(
             (ch) =>
@@ -1836,14 +1915,99 @@ function render(): void {
     `
     : '';
 
+  const statusPills = (
+    [
+      {
+        key: 'all' as const,
+        label: `全部 ${statusCounts.all}`,
+        idleClass: 'bg-white text-slate-600 border-slate-200 hover:bg-[#F1F8E6] hover:border-[#CBE4A4] hover:text-[#3F6F19]',
+        emptyIdleClass: 'bg-white text-slate-400 border-slate-200',
+      },
+      {
+        key: 'water' as const,
+        label: `💧 及时浇水 ${statusCounts.water}`,
+        idleClass: 'bg-[#EAF6FF] text-[#1D5E8A] border-[#B6DCF7] hover:bg-[#DCEFFE]',
+        emptyIdleClass: 'bg-white/80 text-slate-400 border-slate-200/80 hover:bg-slate-50',
+      },
+      {
+        key: 'growing' as const,
+        label: `🌿 长叶中 ${statusCounts.growing}`,
+        idleClass: 'bg-[#F1F8E6] text-[#3F6F19] border-[#CBE4A4] hover:bg-[#E5F2D2]',
+        emptyIdleClass: 'bg-white/80 text-slate-400 border-slate-200/80 hover:bg-slate-50',
+      },
+      {
+        key: 'unstarted' as const,
+        label: `🌰 还没发芽 ${statusCounts.unstarted}`,
+        idleClass: 'bg-[#FAF5EB] text-[#7A5B32] border-[#E6D6BC] hover:bg-[#F4EBD9]',
+        emptyIdleClass: 'bg-white/80 text-slate-400 border-slate-200/80 hover:bg-slate-50',
+      },
+      {
+        key: 'blooming' as const,
+        label: `🌸 盛开中 ${statusCounts.blooming}`,
+        idleClass: 'bg-[#FFF6DD] text-[#8C5808] border-[#F8D98B] hover:bg-[#FDECB8]',
+        emptyIdleClass: 'bg-white/80 text-slate-400 border-slate-200/80 hover:bg-slate-50',
+      },
+    ] as const
+  )
+    .map((item) => {
+      const isActive = state.statusFilter === item.key;
+      const count = statusCounts[item.key];
+      const cls = isActive
+        ? 'bg-gradient-to-r from-[#86BE3F] to-[#5E9E2A] text-white border-transparent shadow-xs'
+        : count > 0
+          ? item.idleClass
+          : item.emptyIdleClass;
+      return `
+      <button
+        type="button"
+        data-status-filter="${item.key}"
+        class="shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition cursor-pointer ${cls}"
+      >
+        ${escapeHtml(item.label)}
+      </button>
+    `;
+    })
+    .join('');
+
   let mainContent = '';
   if (!currentCard) {
+    const emptyStateMap: Record<
+      GrowthStatusFilter,
+      { title: string; desc: string; btnLabel: string }
+    > = {
+      all: {
+        title: '当前筛选下没有匹配卡片',
+        desc: '可以清除筛选或切换到「全部」继续练习。',
+        btnLabel: '查看全部题目',
+      },
+      water: {
+        title: '💧 今天的花儿都浇好水啦！',
+        desc: '已开花的题都还在稳固期，可以去「🌿 长叶中」收尾，或在「🌰 还没发芽」里新种几颗种子～',
+        btnLabel: '查看当前全部状态',
+      },
+      growing: {
+        title: '🌿 暂时没有长叶中的半熟题啦',
+        desc: '太棒了！可以去「🌰 还没发芽」开启新题，或者去「💧 及时浇水」巩固熟题。',
+        btnLabel: '查看当前全部状态',
+      },
+      unstarted: {
+        title: '🎉 这里的种子全都发芽啦！',
+        desc: '当前范围里的每一道题你都已经开启过了，继续浇水冲刺全部盛开吧！',
+        btnLabel: '查看当前全部状态',
+      },
+      blooming: {
+        title: '🌸 还没有盛开中的小红花',
+        desc: '完整背对一道题就能开出第一朵小红花，挑一题试试看吧！',
+        btnLabel: '查看当前全部状态',
+      },
+    };
+    const empty = emptyStateMap[state.statusFilter];
     mainContent = `
       <div class="flashcard-shell bg-white rounded-3xl border border-slate-200 p-8 flex flex-col items-center justify-center text-center space-y-3">
-        <h2 class="text-lg font-bold text-slate-800">当前筛选下没有匹配卡片</h2>
-        <p class="text-sm text-slate-500">可以清除筛选或切换到「全部」继续练习。</p>
+        <h2 class="text-lg font-bold text-slate-800">${escapeHtml(empty.title)}</h2>
+        <p class="text-sm text-slate-500 max-w-xs">${escapeHtml(empty.desc)}</p>
         <button id="btn-show-all" type="button" class="mt-2 px-4 py-2 rounded-xl bg-[#6CA832] text-white text-sm font-semibold hover:bg-[#5A9225] cursor-pointer">
-          查看全部题目
+          ${escapeHtml(empty.btnLabel)}
         </button>
       </div>
     `;
@@ -1905,12 +2069,16 @@ function render(): void {
         </div>
       </header>
 
-      <!-- 极简单行筛选条（横向可滑，不占多行） -->
-      <div class="shrink-0 max-w-2xl md:max-w-3xl lg:max-w-4xl w-full mx-auto px-3.5 sm:px-5 pt-2.5 pb-1.5">
+      <!-- 紧凑双行筛选条：上行选范围（学科/重点/单元），下行选成长阶段（及时浇水/长叶中/还没发芽/盛开中） -->
+      <div class="shrink-0 max-w-2xl md:max-w-3xl lg:max-w-4xl w-full mx-auto px-3.5 sm:px-5 pt-2 pb-1.5 space-y-1.5">
         <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           ${filterButtons}
+          ${keyPointsPill}
           ${chapterSelect}
           ${activeTagPill}
+        </div>
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          ${statusPills}
         </div>
       </div>
 
@@ -2248,6 +2416,27 @@ function bindEvents(): void {
     });
   });
 
+  // 成长阶段筛选切换（及时浇水 / 长叶中 / 还没发芽 / 盛开中）
+  document.querySelectorAll<HTMLButtonElement>('[data-status-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = (btn.dataset.statusFilter ?? 'all') as GrowthStatusFilter;
+      if (next !== state.statusFilter) {
+        state.statusFilter = next;
+        state.currentIndex = 0;
+        resetCardInput();
+        render();
+      }
+    });
+  });
+
+  // 历史/学科内「⭐ 背诵重点」一键切换
+  document.getElementById('btn-key-points')?.addEventListener('click', () => {
+    state.chapterFilter = state.chapterFilter === KEY_POINTS_FILTER ? 'all' : KEY_POINTS_FILTER;
+    state.currentIndex = 0;
+    resetCardInput();
+    render();
+  });
+
   // 单元下拉筛选切换
   const chapterSelect = document.getElementById('select-chapter') as HTMLSelectElement | null;
   chapterSelect?.addEventListener('change', () => {
@@ -2275,11 +2464,15 @@ function bindEvents(): void {
     render();
   });
 
-  // 空状态切换全部
+  // 空状态切换全部：若处于某个成长阶段筛选，优先仅清除成长阶段筛选以保留当前学科/重点范围
   document.getElementById('btn-show-all')?.addEventListener('click', () => {
-    state.filter = 'all';
-    state.chapterFilter = 'all';
-    state.tagFilter = '';
+    if (state.statusFilter !== 'all') {
+      state.statusFilter = 'all';
+    } else {
+      state.filter = 'all';
+      state.chapterFilter = 'all';
+      state.tagFilter = '';
+    }
     state.currentIndex = 0;
     resetCardInput();
     render();

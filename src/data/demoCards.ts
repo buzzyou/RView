@@ -11,7 +11,7 @@ interface RawSeedCard {
   scoring_points: ScoringPoint[];
 }
 
-export const SEED_VERSION = '2026-g8-his-dao-full-v1';
+export const SEED_VERSION = '2026-g8-his-dao-full-v2';
 
 const ALL_RAW_CARDS: RawSeedCard[] = [
   ...(historyRaw as RawSeedCard[]),

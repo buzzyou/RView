@@ -395,6 +395,75 @@ function renderTranscriptWithTrapWaves(raw: string, spans: TrapHighlightSpan[]):
   return html;
 }
 
+/** 在标准答案文本中标注采分点重点词，帮助快速抓主干并串联整句 */
+function renderAnswerWithKeywords(
+  text: string,
+  anchors: string[][] | undefined,
+  variant: 'default' | 'hit' | 'focus'
+): string {
+  if (!anchors || anchors.length === 0) {
+    return escapeHtml(text);
+  }
+
+  const rawSpans: Array<{ start: number; end: number }> = [];
+  for (const group of anchors) {
+    const present = group.filter((kw) => kw.length > 0 && text.includes(kw));
+    for (const kw of present) {
+      // 同组内若已有更长词出现在答案中，跳过被其包含的短回退词（如「丰富多彩」覆盖「丰富」）
+      if (present.some((other) => other !== kw && other.includes(kw))) {
+        continue;
+      }
+      let from = 0;
+      while (from < text.length) {
+        const idx = text.indexOf(kw, from);
+        if (idx === -1) break;
+        rawSpans.push({ start: idx, end: idx + kw.length });
+        from = idx + kw.length;
+      }
+    }
+  }
+
+  if (rawSpans.length === 0) {
+    return escapeHtml(text);
+  }
+
+  rawSpans.sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const span of rawSpans) {
+    const prev = merged[merged.length - 1];
+    if (prev && span.start < prev.end) {
+      if (span.end > prev.end) {
+        prev.end = span.end;
+      }
+      continue;
+    }
+    merged.push({ ...span });
+  }
+
+  const variantClass =
+    variant === 'hit'
+      ? 'answer-kw-hit'
+      : variant === 'focus'
+      ? 'answer-kw-focus'
+      : 'answer-kw-default';
+
+  let html = '';
+  let cursor = 0;
+  for (const span of merged) {
+    if (span.start > cursor) {
+      html += escapeHtml(text.slice(cursor, span.start));
+    }
+    html += `<mark class="answer-kw ${variantClass}">${escapeHtml(
+      text.slice(span.start, span.end)
+    )}</mark>`;
+    cursor = span.end;
+  }
+  if (cursor < text.length) {
+    html += escapeHtml(text.slice(cursor));
+  }
+  return html;
+}
+
 function getNextIntervalShort(card: Card, evaluation: CardEvaluation): string {
   const hasIssue = evaluation.point_results.some(
     (p) => p.status === 'MISSED' || p.status === 'TRAP'
@@ -747,7 +816,7 @@ function renderFloatingBanner(): string {
   if (!b) return '';
 
   return `
-    <div id="floating-encouragement-wrap" class="fixed top-2 left-1/2 -translate-x-1/2 z-[45] w-[calc(100%-1rem)] max-w-xl pointer-events-none">
+    <div id="floating-encouragement-wrap" class="fixed top-2 left-1/2 -translate-x-1/2 z-[45] w-[calc(100%-1rem)] max-w-xl md:max-w-2xl pointer-events-none">
       <div
         id="floating-encouragement-banner"
         role="status"
@@ -863,7 +932,7 @@ function renderFront(card: Card, listLength: number): string {
             id="transcript-input"
             rows="2"
             placeholder="点此用输入法语音口述，或直接点下方翻卡看答案..."
-            class="w-full rounded-2xl border border-slate-200 bg-white focus:border-[#7BB638] focus:ring-3 focus:ring-[#E5F4CE] px-3.5 py-2.5 pr-12 text-sm sm:text-base text-slate-800 leading-relaxed outline-none transition resize-none"
+            class="w-full rounded-2xl border border-slate-200 bg-white focus:border-[#7BB638] focus:ring-3 focus:ring-[#E5F4CE] px-3.5 py-2.5 pr-12 text-sm sm:text-base md:text-lg text-slate-800 leading-relaxed outline-none transition resize-none"
           >${escapeHtml(state.transcript)}</textarea>
           ${
             state.transcript.length > 0
@@ -904,21 +973,37 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
       : `${scorePct}% (${hitCount}/${totalCount})`;
 
   const encouragement = getBackEncouragement(card, hasTranscript, hitCount, totalCount, trapCount);
+  const totalAnswerChars = evaluation.point_results.reduce((sum, p) => sum + p.text.length, 0);
+  const isDenseAnswer = totalCount >= 4 || totalAnswerChars >= 190;
+  const answerTextClass = isDenseAnswer
+    ? 'text-[15.5px] sm:text-[17px] md:text-[19px] lg:text-[20px] leading-normal md:leading-[1.45]'
+    : 'text-[16px] sm:text-[18px] md:text-[21px] lg:text-[22px] leading-relaxed md:leading-[1.55]';
+  const pointCardPadding = isDenseAnswer
+    ? 'p-2.5 sm:p-3 md:px-4 md:py-2.5'
+    : 'p-3 sm:p-3.5 md:px-4 md:py-3';
+  const pointsListGap = isDenseAnswer ? 'space-y-2' : 'space-y-2.5';
+  const anchorsByPointId = new Map(card.scoring_points.map((sp) => [sp.point_id, sp.anchors]));
 
   const pointsHtml = evaluation.point_results
     .map((pt, idx) => {
+      const pointAnchors = anchorsByPointId.get(pt.point_id);
+
       // 未输入口述直接翻卡看答案时：中性卡片展示标准采分点，点右侧可一键标记“背对了”
       if (!hasTranscript && pt.status === 'MISSED') {
         return `
-          <div class="rounded-2xl border border-slate-200 bg-white p-3.5 flex items-start justify-between gap-2.5">
+          <div class="rounded-2xl border border-slate-200 bg-white ${pointCardPadding} flex items-start justify-between gap-2.5 md:gap-3">
             <div class="space-y-1 flex-1 min-w-0">
-              <div class="text-[11px] font-semibold text-slate-400">采分点 ${idx + 1}</div>
-              <p class="text-[15px] sm:text-base font-medium text-slate-800 leading-relaxed">${escapeHtml(pt.text)}</p>
+              <div class="text-[11px] md:text-xs font-semibold text-slate-400">采分点 ${idx + 1}</div>
+              <p class="${answerTextClass} font-medium text-slate-800">${renderAnswerWithKeywords(
+                pt.text,
+                pointAnchors,
+                'default'
+              )}</p>
             </div>
             <button
               type="button"
               data-toggle-point="${escapeHtml(pt.point_id)}"
-              class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 font-medium transition cursor-pointer"
+              class="shrink-0 text-[11px] md:text-xs px-2.5 py-1 md:px-3 md:py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 font-medium transition cursor-pointer"
             >
               背对了
             </button>
@@ -928,30 +1013,38 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
 
       if (pt.status === 'HIT') {
         return `
-          <div class="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3.5">
+          <div class="rounded-2xl border border-emerald-200 bg-emerald-50/80 ${pointCardPadding}">
             <div class="flex items-center gap-2 mb-1">
-              <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-emerald-600 text-white">命中</span>
-              <span class="text-[11px] text-emerald-700/80 font-medium">采分点 ${idx + 1}</span>
+              <span class="px-1.5 py-0.5 text-[11px] md:text-xs font-semibold rounded bg-emerald-600 text-white">命中</span>
+              <span class="text-[11px] md:text-xs text-emerald-700/80 font-medium">采分点 ${idx + 1}</span>
             </div>
-            <p class="text-[15px] sm:text-base font-medium text-emerald-950 leading-relaxed">${escapeHtml(pt.text)}</p>
+            <p class="${answerTextClass} font-medium text-emerald-950">${renderAnswerWithKeywords(
+              pt.text,
+              pointAnchors,
+              'hit'
+            )}</p>
           </div>
         `;
       }
 
       if (pt.status === 'MANUAL_HIT') {
         return `
-          <div class="rounded-2xl border border-teal-200 bg-teal-50/80 p-3.5 flex items-start justify-between gap-2.5">
+          <div class="rounded-2xl border border-teal-200 bg-teal-50/80 ${pointCardPadding} flex items-start justify-between gap-2.5 md:gap-3">
             <div class="space-y-1 flex-1 min-w-0">
               <div class="flex items-center gap-2">
-                <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-teal-600 text-white">已掌握</span>
-                <span class="text-[11px] text-teal-700/80 font-medium">采分点 ${idx + 1}</span>
+                <span class="px-1.5 py-0.5 text-[11px] md:text-xs font-semibold rounded bg-teal-600 text-white">已掌握</span>
+                <span class="text-[11px] md:text-xs text-teal-700/80 font-medium">采分点 ${idx + 1}</span>
               </div>
-              <p class="text-[15px] sm:text-base font-medium text-teal-950 leading-relaxed">${escapeHtml(pt.text)}</p>
+              <p class="${answerTextClass} font-medium text-teal-950">${renderAnswerWithKeywords(
+                pt.text,
+                pointAnchors,
+                'hit'
+              )}</p>
             </div>
             <button
               type="button"
               data-toggle-point="${escapeHtml(pt.point_id)}"
-              class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-teal-300 text-teal-700 hover:bg-teal-100 transition cursor-pointer"
+              class="shrink-0 text-[11px] md:text-xs px-2.5 py-1 md:px-3 md:py-1.5 rounded-lg border border-teal-300 text-teal-700 hover:bg-teal-100 transition cursor-pointer"
             >
               撤销
             </button>
@@ -961,35 +1054,37 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
 
       if (pt.status === 'TRAP') {
         return `
-          <div class="rounded-2xl border-2 border-orange-300 bg-orange-50/80 p-3.5 space-y-2.5">
-            <div class="flex items-start justify-between gap-2.5">
+          <div class="rounded-2xl border-2 border-orange-300 bg-orange-50/80 ${pointCardPadding} space-y-2">
+            <div class="flex items-start justify-between gap-2.5 md:gap-3">
               <div class="space-y-1 flex-1 min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-orange-500 text-white">易混辨析</span>
-                  <span class="text-[11px] text-orange-800 font-medium">采分点 ${idx + 1}</span>
+                  <span class="px-1.5 py-0.5 text-[11px] md:text-xs font-semibold rounded bg-orange-500 text-white">易混辨析</span>
+                  <span class="text-[11px] md:text-xs text-orange-800 font-medium">采分点 ${idx + 1}</span>
                   ${
                     pt.triggered_trap
-                      ? `<span class="text-[11px] text-orange-800 bg-orange-100 px-1.5 py-0.5 rounded">刚才说了：${escapeHtml(
+                      ? `<span class="text-[11px] md:text-xs text-orange-800 bg-orange-100 px-1.5 py-0.5 rounded">刚才说了：${escapeHtml(
                           pt.triggered_trap.word
                         )}</span>`
                       : ''
                   }
                 </div>
-                <p class="text-[15px] sm:text-base font-semibold text-slate-900 leading-relaxed">${escapeHtml(
-                  pt.text
+                <p class="${answerTextClass} font-medium text-slate-900">${renderAnswerWithKeywords(
+                  pt.text,
+                  pointAnchors,
+                  'focus'
                 )}</p>
               </div>
               <button
                 type="button"
                 data-toggle-point="${escapeHtml(pt.point_id)}"
-                class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-orange-300 bg-white text-orange-700 hover:bg-orange-100 font-medium transition cursor-pointer"
+                class="shrink-0 text-[11px] md:text-xs px-2.5 py-1 md:px-3 md:py-1.5 rounded-lg border border-orange-300 bg-white text-orange-700 hover:bg-orange-100 font-medium transition cursor-pointer"
               >
                 背对了
               </button>
             </div>
             ${
               pt.triggered_trap
-                ? `<div class="rounded-xl bg-amber-50 border border-orange-200 px-3 py-2 text-xs text-slate-700 leading-relaxed">
+                ? `<div class="rounded-xl bg-amber-50 border border-orange-200 px-3 py-1.5 text-xs md:text-sm text-slate-700 leading-relaxed">
                      <span class="font-bold text-orange-800">小提醒：</span>${escapeHtml(pt.triggered_trap.warning)}
                    </div>`
                 : ''
@@ -1011,16 +1106,20 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
         .join(' ');
 
       return `
-        <div class="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 flex items-start justify-between gap-2.5">
-          <div class="space-y-1.5 flex-1 min-w-0">
+        <div class="rounded-2xl border border-amber-200 bg-amber-50/70 ${pointCardPadding} flex items-start justify-between gap-2.5 md:gap-3">
+          <div class="space-y-1 flex-1 min-w-0">
             <div class="flex items-center gap-2">
-              <span class="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-amber-200/80 text-amber-900">再记一下</span>
-              <span class="text-[11px] text-amber-700/80 font-medium">采分点 ${idx + 1}</span>
+              <span class="px-1.5 py-0.5 text-[11px] md:text-xs font-semibold rounded bg-amber-200/80 text-amber-900">再记一下</span>
+              <span class="text-[11px] md:text-xs text-amber-700/80 font-medium">采分点 ${idx + 1}</span>
             </div>
-            <p class="text-[15px] sm:text-base font-medium text-slate-800 leading-relaxed">${escapeHtml(pt.text)}</p>
+            <p class="${answerTextClass} font-medium text-slate-800">${renderAnswerWithKeywords(
+              pt.text,
+              pointAnchors,
+              'focus'
+            )}</p>
             ${
               keywordChips
-                ? `<div class="flex items-center gap-1.5 flex-wrap text-[11px] text-amber-800 pt-0.5">
+                ? `<div class="flex items-center gap-1.5 flex-wrap text-xs md:text-sm text-amber-800 pt-0.5">
                      <span>关键词提示：</span>${keywordChips}
                    </div>`
                 : ''
@@ -1029,7 +1128,7 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
           <button
             type="button"
             data-toggle-point="${escapeHtml(pt.point_id)}"
-            class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-amber-800 hover:bg-amber-100 font-medium transition cursor-pointer"
+            class="shrink-0 text-[11px] md:text-xs px-2.5 py-1 md:px-3 md:py-1.5 rounded-lg border border-amber-300 bg-white text-amber-800 hover:bg-amber-100 font-medium transition cursor-pointer"
           >
             背对了
           </button>
@@ -1041,18 +1140,18 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
   return `
     <section id="back-card" class="flashcard-shell ${state.enterAnim} bg-white rounded-3xl border border-slate-200/90 flex flex-col overflow-hidden will-change-transform">
       <!-- 背面顶栏：精简题目 + 小号正确率 -->
-      <div class="px-4 sm:px-6 py-3.5 border-b border-slate-100 bg-slate-50/70 space-y-1.5">
+      <div class="px-4 sm:px-6 py-2.5 sm:py-3 border-b border-slate-100 bg-slate-50/70 space-y-1">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-[11px] text-slate-500 truncate">${escapeHtml(card.subject)} · ${state.currentIndex + 1}/${listLength}</span>
+          <span class="text-[11px] md:text-xs text-slate-500 truncate">${escapeHtml(card.subject)} · ${state.currentIndex + 1}/${listLength}</span>
           ${
             hasTranscript || hitCount > 0
-              ? `<span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] font-semibold ${scorePillStyle}">
+              ? `<span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] md:text-xs font-semibold ${scorePillStyle}">
                    ${scorePillLabel}
                  </span>`
-              : `<span class="shrink-0 text-[11px] text-slate-400">标准答案对照</span>`
+              : `<span class="shrink-0 text-[11px] md:text-xs text-slate-400">标准答案对照</span>`
           }
         </div>
-        <h2 class="text-base sm:text-lg font-bold text-slate-900 leading-snug">
+        <h2 class="text-base sm:text-lg md:text-xl font-bold text-slate-900 leading-snug">
           ${escapeHtml(card.question)}
         </h2>
       </div>
@@ -1060,8 +1159,8 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
       <!-- 仅在有口述文本时展示原文区（节省首屏空间） -->
       ${
         hasTranscript
-          ? `<div class="px-4 sm:px-6 py-2.5 border-b border-slate-100 bg-slate-50/35">
-               <p class="text-xs sm:text-sm text-slate-500 leading-relaxed break-words">
+          ? `<div class="px-4 sm:px-6 py-2 border-b border-slate-100 bg-slate-50/35">
+               <p class="text-xs sm:text-sm md:text-base text-slate-500 leading-snug break-words">
                  <span class="text-slate-400 mr-1">口述：</span>${renderTranscriptWithTrapWaves(
                    evaluation.raw_transcript,
                    evaluation.trap_spans
@@ -1072,8 +1171,8 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
       }
 
       <!-- 采分点对照区（鼓励改为顶部悬浮弹窗后，这里整屏清爽展示采分点，仅保留一行轻量进度条） -->
-      <div class="flex-1 overflow-y-auto px-4 sm:px-6 py-3 space-y-2.5">
-        <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-1.5 rounded-xl bg-slate-50/90 border border-slate-200/70 text-[11px]">
+      <div class="flex-1 overflow-y-auto px-4 sm:px-6 py-2.5 sm:py-3 ${pointsListGap}">
+        <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-1.5 rounded-xl bg-slate-50/90 border border-slate-200/70 text-[11px] md:text-xs">
           ${
             encouragement.seedStageStep
               ? `<div class="inline-flex items-center gap-1 font-bold">
@@ -1111,11 +1210,11 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
       </div>
 
       <!-- 卡片底部固定操作栏 -->
-      <div class="px-4 sm:px-6 py-3 border-t border-slate-100 bg-slate-50/70 flex items-center gap-2.5">
+      <div class="px-4 sm:px-6 py-2.5 sm:py-3 border-t border-slate-100 bg-slate-50/70 flex items-center gap-2.5">
         <button
           id="btn-retry-card"
           type="button"
-          class="px-4 py-3 rounded-2xl font-semibold text-sm transition cursor-pointer shrink-0 ${
+          class="px-4 py-2.5 sm:py-3 rounded-2xl font-semibold text-sm md:text-base transition cursor-pointer shrink-0 ${
             encouragement.isDirectPeek
               ? 'bg-amber-500 text-white hover:bg-amber-600 shadow-xs'
               : 'border border-slate-300 text-slate-700 bg-white hover:bg-slate-50'
@@ -1134,7 +1233,7 @@ function renderBack(card: Card, evaluation: CardEvaluation, listLength: number):
         <button
           id="btn-save-next"
           type="button"
-          class="flex-1 py-3 px-4 rounded-2xl font-bold text-sm sm:text-base bg-gradient-to-r from-[#86BE3F] to-[#5E9E2A] text-white hover:brightness-105 active:scale-[0.99] shadow-md shadow-[#86BE3F]/30 transition cursor-pointer"
+          class="flex-1 py-2.5 sm:py-3 px-4 rounded-2xl font-bold text-sm sm:text-base bg-gradient-to-r from-[#86BE3F] to-[#5E9E2A] text-white hover:brightness-105 active:scale-[0.99] shadow-md shadow-[#86BE3F]/30 transition cursor-pointer"
         >
           下一题 · ${escapeHtml(getNextIntervalShort(card, evaluation))} →
         </button>
@@ -1758,7 +1857,7 @@ function render(): void {
     <div class="h-dvh flex flex-col overflow-hidden bg-slate-100/70">
       <!-- 紧凑顶栏（44px） -->
       <header class="shrink-0 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
-        <div class="max-w-2xl mx-auto px-3.5 sm:px-5 h-11 flex items-center justify-between gap-2">
+        <div class="max-w-2xl md:max-w-3xl lg:max-w-4xl mx-auto px-3.5 sm:px-5 h-11 flex items-center justify-between gap-2">
           <button
             id="btn-open-cover"
             type="button"
@@ -1807,7 +1906,7 @@ function render(): void {
       </header>
 
       <!-- 极简单行筛选条（横向可滑，不占多行） -->
-      <div class="shrink-0 max-w-2xl w-full mx-auto px-3.5 sm:px-5 pt-2.5 pb-1.5">
+      <div class="shrink-0 max-w-2xl md:max-w-3xl lg:max-w-4xl w-full mx-auto px-3.5 sm:px-5 pt-2.5 pb-1.5">
         <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           ${filterButtons}
           ${chapterSelect}
@@ -1816,7 +1915,7 @@ function render(): void {
       </div>
 
       <!-- 主闪卡舞台：填满剩余视口高度，一屏看全不下拉，带实体卡叠层次 -->
-      <main class="flex-1 min-h-0 max-w-2xl w-full mx-auto px-3.5 sm:px-5 pb-6 sm:pb-7 pt-1 flex flex-col">
+      <main class="flex-1 min-h-0 max-w-2xl md:max-w-3xl lg:max-w-4xl w-full mx-auto px-3.5 sm:px-5 pb-5 sm:pb-6 pt-1 flex flex-col">
         <div class="card-stage flex-1 min-h-0 flex flex-col">
           ${mainContent}
         </div>

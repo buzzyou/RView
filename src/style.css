@@ -242,3 +242,43 @@
   border-radius: 3px;
   padding: 0 2px;
 }
+
+/* 答案采分点重点词：手帐荧光笔下划线标注，醒目且不撑高行距 */
+.answer-kw {
+  background-color: transparent;
+  font-weight: 700;
+  border-radius: 2px;
+  padding: 0 1px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.answer-kw-default {
+  color: #2b5912;
+  background-image: linear-gradient(
+    transparent 60%,
+    rgba(154, 208, 78, 0.38) 60%,
+    rgba(154, 208, 78, 0.38) 94%,
+    transparent 94%
+  );
+}
+
+.answer-kw-hit {
+  color: #065f46;
+  background-image: linear-gradient(
+    transparent 60%,
+    rgba(16, 185, 129, 0.28) 60%,
+    rgba(16, 185, 129, 0.28) 94%,
+    transparent 94%
+  );
+}
+
+.answer-kw-focus {
+  color: #92400e;
+  background-image: linear-gradient(
+    transparent 60%,
+    rgba(251, 191, 36, 0.45) 60%,
+    rgba(251, 191, 36, 0.45) 94%,
+    transparent 94%
+  );
+}
